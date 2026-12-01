@@ -72,6 +72,12 @@ def remap_label(label_path: Path, id_map: dict[int, int]) -> list[str]:
         if not line.strip():
             continue
         parts = line.split()
+        if len(parts) >= 7 and len(parts) % 2 == 1:
+            # A polygon (class x1 y1 x2 y2 ...), exported for a shape drawn with the polygon tool:
+            # the detector is trained on boxes, so it becomes the box around its points
+            xs, ys = [float(value) for value in parts[1::2]], [float(value) for value in parts[2::2]]
+            parts = [parts[0], *(f"{value:.6f}" for value in (
+                (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, max(xs) - min(xs), max(ys) - min(ys)))]
         if len(parts) != 5:
             raise SystemExit(f"{label_path}:{number}: expected 'class x y w h', got '{line}'")
         coords = [float(value) for value in parts[1:]]
