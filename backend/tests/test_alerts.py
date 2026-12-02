@@ -3,17 +3,19 @@ import asyncio
 import unittest
 from datetime import date, datetime
 
-from alerts import AlertHub, Alert, item_alerts, missing_cameras, sort_alerts
+from alerts import AlertHub, Alert, item_alerts, missing_cameras, photos_message, sort_alerts
 from models import Inventory
 
 TODAY = date(2026, 11, 17)
 
 
 class FakeApp:
-    """Stands in for a connected app's WebSocket and keeps every message it was sent."""
+    """Stands in for a connected app's WebSocket and keeps every message it was sent: the alert lists
+    in messages, the one-off activity messages in activity."""
 
     def __init__(self, fail: bool = False):
         self.messages = []
+        self.activity = []
         self.fail = fail
 
     async def accept(self):
@@ -22,7 +24,10 @@ class FakeApp:
     async def send_json(self, message):
         if self.fail:
             raise ConnectionError("app went away")
-        self.messages.append(message)
+        if message["type"] == "activity":
+            self.activity.append(message["activity"])
+        else:
+            self.messages.append(message)
 
     def last_types(self):
         return [alert["type"] for alert in self.messages[-1]["alerts"]]
@@ -76,6 +81,12 @@ class ItemAlertsTest(unittest.TestCase):
 
 
 class HelpersTest(unittest.TestCase):
+    def test_photos_message(self):
+        self.assertEqual(photos_message({1, 2, 3, 4}, set()), "Photos from cameras 1, 2, 3 and 4")
+        self.assertEqual(photos_message({4, 1, 3}, {2}), "Photos from cameras 1, 3 and 4. Camera 2 didn't send one")
+        self.assertEqual(photos_message({3}, {1, 2}), "Photo from camera 3. Cameras 1 and 2 didn't send one")
+        self.assertEqual(photos_message(set(), {1, 2}), "No camera sent a photo")
+
     def test_missing_cameras(self):
         self.assertEqual(missing_cameras({1, 3}, 4), {2, 4})
         self.assertEqual(missing_cameras({1, 2}, 2), set())
@@ -129,6 +140,20 @@ class AlertHubTest(unittest.IsolatedAsyncioTestCase):
 
         await self.hub.event_merged({1, 2, 3})
         self.assertEqual(self.app.last_types(), [])
+
+    async def test_door_opened_and_closed_are_sent_as_activity(self):
+        await self.hub.door_changed(True)
+        await self.hub.door_changed(False)
+
+        self.assertEqual([item["kind"] for item in self.app.activity], ["door_opened", "door_closed"])
+        self.assertEqual(self.app.activity[1]["message"], "The fridge door was closed")
+        self.assertNotEqual(self.app.activity[0]["id"], self.app.activity[1]["id"])
+
+    async def test_merged_event_tells_which_cameras_sent_photos(self):
+        await self.hub.event_merged({1, 3})
+
+        self.assertEqual([(item["kind"], item["message"]) for item in self.app.activity],
+                         [("photos", "Photos from cameras 1 and 3. Camera 2 didn't send one")])
 
     async def test_offline_cameras_lists_the_missing_ones(self):
         self.assertEqual(self.hub.offline_cameras(), [])

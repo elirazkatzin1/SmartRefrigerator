@@ -9,7 +9,7 @@ const STORAGE_KEY = 'smartfridge.settings.v1';
 export const DEFAULT_SETTINGS = {
   name: '',
   // Which phone notifications to show (SR-93)
-  notify: { expiry: true, door: true, camera: true },
+  notify: { expiry: true, door: true, camera: true, doorActivity: true, photos: true },
 };
 
 // Fill in anything missing from what was stored, e.g. a setting added in a newer version of the app

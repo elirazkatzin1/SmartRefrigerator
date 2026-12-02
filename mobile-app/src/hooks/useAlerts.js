@@ -9,8 +9,13 @@ export const ALERTS_URL = `${API_BASE_URL.replace(/^http/, 'ws')}/ws/alerts`;
 // Wait this long before each reconnect attempt, then keep the last delay
 const RETRY_DELAYS_MS = [1000, 2000, 5000, 10000];
 
+// How many of the latest activity messages to keep
+const MAX_ACTIVITY = 20;
+
 // Live list of active fridge alerts, kept in sync over a WebSocket.
 //   alerts  the list the server sent last (kept while reconnecting)
+//   activity  the one-off events received since the app started, newest first: door opened or closed,
+//           which cameras sent photos. { type: 'activity', activity: { id, kind, message, created_at } }
 //   status  'connecting' | 'connected' | 'disconnected' (and retrying)
 //   loaded  false until the first list arrived (so an empty list can mean "none yet" or "no alerts")
 // The server sends the whole list on connect and on every change: { type: 'alerts', alerts: [...] }
@@ -18,6 +23,7 @@ export function useAlerts() {
   const [alerts, setAlerts] = useState([]);
   const [status, setStatus] = useState('connecting');
   const [loaded, setLoaded] = useState(false);
+  const [activity, setActivity] = useState([]);
 
   useEffect(() => {
     let socket = null;
@@ -39,6 +45,8 @@ export function useAlerts() {
           if (message.type === 'alerts') {
             setAlerts(message.alerts);
             setLoaded(true);
+          } else if (message.type === 'activity') {
+            setActivity((current) => [message.activity, ...current].slice(0, MAX_ACTIVITY));
           }
         } catch {
           // Not JSON: ignore, the next message will bring the full list anyway
@@ -75,5 +83,5 @@ export function useAlerts() {
     };
   }, []);
 
-  return { alerts, status, loaded };
+  return { alerts, status, loaded, activity };
 }

@@ -4,7 +4,8 @@
 // Server push needs a development build (it doesn't work in Expo Go) and, on iPhone, a paid Apple
 // Developer account, so it is left for later. What that means:
 // - Expiry reminders are scheduled ahead in the phone's system, so they fire even when the app is closed.
-// - Door and camera alerts come over the WebSocket, so they only pop up while the app is running.
+// - Door and camera alerts, and activity (door opened or closed, photos received), come over the
+//   WebSocket, so they only pop up while the app is running.
 
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
@@ -24,7 +25,7 @@ Notifications.setNotificationHandler({
 });
 
 // Which notifications the user wants (Settings, SR-95); set by the root layout from the stored settings
-let preferences = { expiry: true, door: true, camera: true };
+let preferences = { expiry: true, door: true, camera: true, doorActivity: true, photos: true };
 
 export function setNotificationPreferences(notify) {
   preferences = notify;
@@ -113,6 +114,23 @@ export async function notifyAlert(alert) {
         body: alert.message,
         data: { url: '/' },
       },
+      trigger: null,
+    });
+  } catch {
+    // See syncExpiryReminders
+  }
+}
+
+const ACTIVITY_TITLES = { door_opened: 'Door opened', door_closed: 'Door closed', photos: 'Photos received' };
+
+// Show an activity message (door opened or closed, photos received) right away
+export async function notifyActivity(activity) {
+  if (!preferences[activity.kind === 'photos' ? 'photos' : 'doorActivity']) return;
+  if (!(await ensureNotificationPermission())) return;
+  try {
+    await Notifications.scheduleNotificationAsync({
+      identifier: `activity:${activity.id}`,
+      content: { title: ACTIVITY_TITLES[activity.kind] ?? 'Fridge', body: activity.message, data: { url: '/' } },
       trigger: null,
     });
   } catch {

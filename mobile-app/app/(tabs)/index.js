@@ -2,7 +2,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import AlertCard from '../../src/components/AlertCard';
 import { EmptyState } from '../../src/components/StateViews';
-import { useAlertNotifications } from '../../src/hooks/useAlertNotifications';
+import { useActivityNotifications, useAlertNotifications } from '../../src/hooks/useAlertNotifications';
 import { useAlerts } from '../../src/hooks/useAlerts';
 import { useSettings } from '../../src/settings';
 import { colors, spacing } from '../../src/theme';
@@ -24,8 +24,9 @@ const CONNECTION = {
 
 // Home screen: greeting, today's date and the live fridge alerts (SR-92)
 export default function HomeScreen() {
-  const { alerts, status, loaded } = useAlerts();
+  const { alerts, status, loaded, activity } = useAlerts();
   useAlertNotifications(alerts, loaded);
+  useActivityNotifications(activity);
   // The name from the Profile screen (SR-95), if the user entered one
   const { name } = useSettings().settings;
   const connection = CONNECTION[status];

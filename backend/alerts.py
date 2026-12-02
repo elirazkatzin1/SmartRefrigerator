@@ -16,6 +16,11 @@ Alert types:
   edits and new days. An estimated date says "probably", since it is a guess.
 
 Door and camera alerts are kept in memory: after a server restart they are empty until the next event.
+
+Besides the list, the server sends one-off activity messages, which the app shows as a notification
+and doesn't keep: {"type": "activity", "activity": {...}}. Activity kinds:
+- door_opened / door_closed: every door status from the door sensor.
+- photos: a door-close event was merged; which cameras sent a photo, and which didn't.
 """
 import asyncio
 import logging
@@ -57,6 +62,15 @@ class Alert:
     created_at: str  # ISO 8601 in UTC
     # For expiry alerts: the product's expiration date (YYYY-MM-DD), used to put the soonest first
     expires_on: str | None = None
+
+
+@dataclass
+class Activity:
+    """Something that just happened in the fridge: shown once as a notification, not kept in the list."""
+    id: str
+    kind: str  # door_opened | door_closed | photos
+    message: str
+    created_at: str  # ISO 8601 in UTC
 
 
 def _now_iso() -> str:
@@ -103,6 +117,24 @@ def item_alerts(rows: Iterable[Inventory], today: date) -> list[Alert]:
 def missing_cameras(reported: Iterable[int], expected: int) -> set[int]:
     """The camera ids (1..expected) that did not send a photo of an event."""
     return set(range(1, expected + 1)) - set(reported)
+
+
+def _join(numbers: Iterable[int]) -> str:
+    # [1, 2, 3] -> "1, 2 and 3"
+    names = [str(number) for number in sorted(numbers)]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def photos_message(camera_ids: Iterable[int], missing: Iterable[int]) -> str:
+    """E.g. "Photos from cameras 1, 3 and 4. Camera 2 didn't send one"."""
+    camera_ids, missing = sorted(camera_ids), sorted(missing)
+    if camera_ids:
+        message = f"Photo{'s' if len(camera_ids) > 1 else ''} from camera{'s' if len(camera_ids) > 1 else ''} {_join(camera_ids)}"
+    else:
+        message = "No camera sent a photo"
+    if missing and camera_ids:
+        message += f". Camera{'s' if len(missing) > 1 else ''} {_join(missing)} didn't send one"
+    return message
 
 
 def sort_alerts(alerts: list[Alert]) -> list[Alert]:
@@ -154,7 +186,15 @@ class AlertHub:
         """Send the current list to every connected app."""
         if not self._clients:
             return
-        message = {"type": "alerts", "alerts": await self.current_alerts()}
+        await self._send({"type": "alerts", "alerts": await self.current_alerts()})
+
+    async def send_activity(self, kind: str, message: str) -> None:
+        """Tell every connected app that something just happened (not kept: an app that isn't connected misses it)."""
+        created_at = _now_iso()
+        activity = Activity(id=f"{kind}:{created_at}", kind=kind, message=message, created_at=created_at)
+        await self._send({"type": "activity", "activity": asdict(activity)})
+
+    async def _send(self, message: dict) -> None:
         for websocket in list(self._clients):
             try:
                 await websocket.send_json(message)
@@ -180,6 +220,8 @@ class AlertHub:
             self._door_timer = asyncio.create_task(self._alert_when_door_left_open())
         elif self._alerts.pop("door_open", None) is not None:
             await self.broadcast()
+        await self.send_activity("door_opened" if door_open else "door_closed",
+                                 "The fridge door was opened" if door_open else "The fridge door was closed")
 
     async def _alert_when_door_left_open(self) -> None:
         await asyncio.sleep(self._door_open_alert_s)
@@ -197,6 +239,7 @@ class AlertHub:
 
     async def event_merged(self, camera_ids: Iterable[int]) -> None:
         """Called after a door-close event was merged into the inventory (camera_ids = the photos that arrived)."""
+        camera_ids = set(camera_ids)
         missing = missing_cameras(camera_ids, self._expected_cameras)
         for camera_id in range(1, self._expected_cameras + 1):
             key = f"camera_offline:{camera_id}"
@@ -214,6 +257,7 @@ class AlertHub:
             log(logger, "cameras missing from event", logging.WARNING, cameras=sorted(missing))
         # The inventory changed too, so the expiry alerts may have
         await self.broadcast()
+        await self.send_activity("photos", photos_message(camera_ids, missing))
 
     async def refresh_forever(self) -> None:
         """Resend the list periodically, so expiry alerts follow the date. Run as a task."""
