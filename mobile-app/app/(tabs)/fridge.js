@@ -1,6 +1,7 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { getInventory } from '../../src/api/client';
 import EditItemModal from '../../src/components/EditItemModal';
@@ -40,7 +41,18 @@ function categoryOptions(items, selected) {
   ];
 }
 
-function matchesFilters(item, category, expiry) {
+// What a search looks at: the English name ("Cream cheese", also "cream_cheese"), the Hebrew name
+// and the category
+function searchText(item) {
+  return [item.product_name, formatProductName(item.product_name), item.name_he, item.category]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+    .replace(/_/g, ' ');
+}
+
+function matchesFilters(item, category, expiry, query) {
+  if (query && !searchText(item).includes(query)) return false;
   if (category !== ALL && (item.category ?? NO_CATEGORY) !== category) return false;
   if (expiry !== ALL && getExpiryStatus(item.expiration_date) !== expiry) return false;
   return true;
@@ -111,6 +123,7 @@ export default function FridgeScreen() {
   const { data, loading, refreshing, error, reload, setData } = useApi(getInventory);
   const [category, setCategory] = useState(ALL);
   const [expiry, setExpiry] = useState(ALL);
+  const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null);
   const [savedName, setSavedName] = useState(null);
 
@@ -144,11 +157,17 @@ export default function FridgeScreen() {
   );
 
   const items = data ?? [];
-  const filtered = useMemo(() => items.filter((item) => matchesFilters(item, category, expiry)), [items, category, expiry]);
-  const filtering = category !== ALL || expiry !== ALL;
+  // Case and extra spaces don't matter
+  const query = search.trim().toLowerCase().replace(/\s+/g, ' ');
+  const filtered = useMemo(
+    () => items.filter((item) => matchesFilters(item, category, expiry, query)),
+    [items, category, expiry, query]
+  );
+  const filtering = category !== ALL || expiry !== ALL || query !== '';
   const clearFilters = () => {
     setCategory(ALL);
     setExpiry(ALL);
+    setSearch('');
   };
 
   if (loading) return <LoadingState message="Loading inventory..." />;
@@ -163,11 +182,33 @@ export default function FridgeScreen() {
         contentContainerStyle={[styles.list, !filtered.length && styles.emptyList]}
         refreshing={refreshing}
         onRefresh={reload}
+        // A tap on a product while the keyboard is open opens it, instead of only closing the keyboard
+        keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
           <>
             {error && <Text style={styles.staleBanner}>Couldn't refresh: {error.message}</Text>}
             {items.length > 0 && (
               <>
+                <View style={styles.search}>
+                  <Ionicons name="search-outline" size={18} color={colors.textMuted} />
+                  <TextInput
+                    style={styles.searchInput}
+                    value={search}
+                    onChangeText={setSearch}
+                    placeholder="Search, e.g. milk or חלב"
+                    placeholderTextColor={colors.textMuted}
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    returnKeyType="search"
+                    clearButtonMode="never"
+                    accessibilityLabel="Search products"
+                  />
+                  {search !== '' && (
+                    <Pressable onPress={() => setSearch('')} hitSlop={8} accessibilityLabel="Clear search">
+                      <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+                    </Pressable>
+                  )}
+                </View>
                 <InventorySummary items={items} expiry={expiry} onFilter={setExpiry} />
                 <View style={styles.filters}>
                   <FilterDropdown
@@ -197,7 +238,10 @@ export default function FridgeScreen() {
             <EmptyState icon="snow-outline" title="The fridge is empty" message="Items appear here after the cameras detect them." />
           ) : (
             <View style={styles.noMatch}>
-              <EmptyState icon="search-outline" title="No products match these filters" />
+              <EmptyState
+                icon="search-outline"
+                title={query ? `No products match "${search.trim()}"` : 'No products match these filters'}
+              />
               <Pressable style={styles.clearButton} onPress={clearFilters}>
                 <Text style={styles.clearButtonText}>Clear filters</Text>
               </Pressable>
@@ -219,6 +263,18 @@ export default function FridgeScreen() {
 const styles = StyleSheet.create({
   list: { padding: spacing.md, gap: spacing.sm },
   emptyList: { flexGrow: 1 },
+  search: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    marginBottom: spacing.sm,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  searchInput: { flex: 1, paddingVertical: spacing.sm + 2, fontSize: 15, color: colors.text },
   staleBanner: {
     padding: spacing.sm,
     borderRadius: 8,

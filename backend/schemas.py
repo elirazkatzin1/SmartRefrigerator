@@ -1,9 +1,9 @@
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
-from vision.products import Category
+from vision.products import PRODUCTS_BY_NAME, Category
 
 
 class DoorStatusCreate(BaseModel):
@@ -85,6 +85,13 @@ class InventoryItemResponse(BaseModel):
     source: Literal["ai", "manual"]
     expiration_source: Optional[Literal["ocr", "estimated", "manual"]] = None
     removed_at: Optional[datetime] = None
+
+    @computed_field
+    @property
+    def name_he(self) -> Optional[str]:
+        """The product's Hebrew name from the catalog (vision/products.py), e.g. for searching in the app."""
+        product = PRODUCTS_BY_NAME.get(self.product_name)
+        return product.name_he if product else None
 
 
 class InventoryItemUpdate(BaseModel):
