@@ -8,6 +8,7 @@ storage/models/detector.pt; restart the server (docker compose restart web) to l
 """
 import argparse
 import json
+import urllib.error
 import urllib.request
 
 from vision.detector import DETECTOR_WEIGHTS
@@ -20,9 +21,21 @@ ASSET_NAME = "detector.pt"
 
 def find_asset_url(tag: str | None) -> tuple[str, str]:
     """The tag and download URL of detector.pt in the requested (or newest model-) release."""
-    with urllib.request.urlopen(f"https://api.github.com/repos/{REPOSITORY}/releases") as response:
-        # Newest first
-        releases = json.load(response)
+    api = f"https://api.github.com/repos/{REPOSITORY}/releases"
+    try:
+        with urllib.request.urlopen(f"{api}/tags/{tag}" if tag else f"{api}/latest") as response:
+            releases = [json.load(response)]
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        wanted = f"release {tag}" if tag else "release"
+        raise SystemExit(f"No {wanted} in https://github.com/{REPOSITORY}/releases")
+    if tag is None and not releases[0]["tag_name"].startswith(TAG_PREFIX):
+        # The latest release is something else than a model: look for the newest model release.
+        # (The list can lag a few minutes behind a new release, so the latest release is tried first)
+        with urllib.request.urlopen(api) as response:
+            # Newest first
+            releases = json.load(response)
     for release in releases:
         if (release["tag_name"] == tag) if tag else release["tag_name"].startswith(TAG_PREFIX):
             for asset in release["assets"]:
