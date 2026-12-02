@@ -1,5 +1,5 @@
 from enum import Enum
-from sqlalchemy import Column, Integer, BigInteger, String, Boolean, Date, DateTime, Float
+from sqlalchemy import Column, Integer, BigInteger, String, Boolean, Date, DateTime, Float, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from datetime import datetime
 from database import Base
@@ -99,6 +99,32 @@ class ActivityLog(Base):
     kind = Column(String, nullable=False)
     message = Column(String, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    # The door event it is about (photos, inventory); None for door opened/closed (SR-128)
+    event_id = Column(String, nullable=True)
+
+class CorrectionKind(str, Enum):
+    # The detected product is really another one (correct_product)
+    WRONG = "wrong"
+    # What was detected is not a product at all: a false detection
+    NOT_A_PRODUCT = "not_a_product"
+
+class DetectionCorrection(Base):
+    """The user's fix of what the cameras detected in a door event, from the app (SR-128). Kept to train the
+    next model version; it does not change the inventory.
+
+    One per detected product of an event: correcting it again replaces the earlier correction."""
+    __tablename__ = "detection_corrections"
+    __table_args__ = (UniqueConstraint("event_id", "detected_product"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_id = Column(String, nullable=False, index=True)
+    # A CorrectionKind value
+    kind = Column(String, nullable=False)
+    # The catalog name the model gave it, e.g. "yogurt"
+    detected_product = Column(String, nullable=False)
+    # The catalog name of what it really is; None for not_a_product
+    correct_product = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 class FridgeState(Base):
     __tablename__ = "fridge_state"

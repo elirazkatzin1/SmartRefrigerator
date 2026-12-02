@@ -127,7 +127,7 @@ class AlertHubTest(unittest.IsolatedAsyncioTestCase):
 
         self.saved = []
 
-        async def save_activity(kind, message, created_at):
+        async def save_activity(kind, message, created_at, event_id=None):
             self.saved.append((kind, message))
             return len(self.saved)
 
@@ -187,6 +187,18 @@ class AlertHubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(item["kind"], item["message"]) for item in self.app.activity],
                          [("photos", "Photos from cameras 1, 2 and 3"), ("inventory", "Added: Milk")])
 
+    async def test_merged_event_activity_tells_which_event_it_is(self):
+        await self.hub.event_merged({1, 2, 3}, [
+            {"product_name": "milk", "change": "added", "old_quantity": 0, "new_quantity": 1},
+        ], "0042_abc")
+
+        self.assertEqual([item["event_id"] for item in self.app.activity], ["0042_abc", "0042_abc"])
+
+    async def test_door_activity_has_no_event(self):
+        await self.hub.door_changed(True)
+
+        self.assertIsNone(self.app.activity[0]["event_id"])
+
     async def test_an_app_that_stopped_answering_does_not_hold_up_the_others(self):
         class HangingApp(FakeApp):
             async def send_json(self, message):
@@ -203,7 +215,7 @@ class AlertHubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["kind"] for item in self.app.activity], ["door_opened", "door_closed"])
 
     async def test_activity_is_sent_even_if_it_cannot_be_saved(self):
-        async def broken(kind, message, created_at):
+        async def broken(kind, message, created_at, event_id=None):
             raise ConnectionError("database down")
 
         self.hub._save_activity = broken

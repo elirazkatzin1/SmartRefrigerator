@@ -139,6 +139,39 @@ export function getSuggestions() {
   return request('/shopping-list/suggestions');
 }
 
+// Door events and detection corrections (SR-128)
+
+// GET /events/{eventId}: the event's photos, what was detected, what changed and the corrections:
+// { event_id, analyzed_at, images: [{ id, camera_id, status }], detections: [{ product_name, quantity,
+//   confidence, camera_ids }], changes: [...], error, corrections: [{ id, kind, detected_product, correct_product }] }
+export function getEvent(eventId) {
+  return request(`/events/${encodeURIComponent(eventId)}`);
+}
+
+// A camera photo of an event with the detected boxes drawn on it (a JPEG, for <Image>)
+export function analysisImageUrl(analysisId) {
+  return `${API_BASE_URL}/analysis/${analysisId}/image`;
+}
+
+// POST /events/{eventId}/corrections: detectedProduct is really correctProduct (null: not a product).
+// Replaces an earlier correction of the same product. Returns the correction
+export function addCorrection(eventId, detectedProduct, correctProduct) {
+  return request(`/events/${encodeURIComponent(eventId)}/corrections`, {
+    method: 'POST',
+    body: { detected_product: detectedProduct, correct_product: correctProduct },
+  });
+}
+
+// DELETE /events/{eventId}/corrections/{id}: undo a correction
+export function deleteCorrection(eventId, correctionId) {
+  return request(`/events/${encodeURIComponent(eventId)}/corrections/${correctionId}`, { method: 'DELETE' });
+}
+
+// GET /products: the products the detector knows: [{ name, name_he, category }]
+export function getProducts() {
+  return request('/products');
+}
+
 // GET /inventory/expired: items whose expiration date has passed
 export function getExpiredInventory() {
   return request('/inventory/expired');

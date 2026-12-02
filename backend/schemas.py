@@ -58,6 +58,31 @@ class InventoryChangeResponse(BaseModel):
     new_quantity: int
 
 
+class CorrectionCreate(BaseModel):
+    """POST /api/v1/events/{event_id}/corrections: a detected product is really another one, or not a product
+    (correct_product null)."""
+    model_config = ConfigDict(extra="forbid")
+
+    detected_product: str
+    correct_product: Optional[str] = None
+
+
+class CorrectionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    kind: Literal["wrong", "not_a_product"]
+    detected_product: str
+    correct_product: Optional[str] = None
+
+
+class ProductResponse(BaseModel):
+    """GET /api/v1/products: one product of the catalog the detector knows (vision/products.py)."""
+    name: str
+    name_he: str
+    category: str
+
+
 class EventAnalysisResponse(BaseModel):
     event_id: str
     analyzed_at: datetime
@@ -69,6 +94,8 @@ class EventAnalysisResponse(BaseModel):
     changes: list[InventoryChangeResponse]
     # Set when updating the inventory failed: it was left unchanged, and detections/changes are empty
     error: Optional[str] = None
+    # The user's fixes of the detections (SR-128)
+    corrections: list[CorrectionResponse] = []
 
 
 class InventoryItemResponse(BaseModel):
@@ -165,6 +192,8 @@ class ActivityResponse(BaseModel):
     message: str
     # UTC
     created_at: datetime
+    # The door event it is about (photos, inventory), for opening its screen in the app (SR-128)
+    event_id: Optional[str] = None
 
 
 class FridgeStateResponse(BaseModel):

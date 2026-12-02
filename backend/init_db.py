@@ -25,6 +25,7 @@ async def init_db():
             "CREATE INDEX IF NOT EXISTS ix_inventory_removed_at ON inventory (removed_at)"
         ))
         await conn.execute(text("ALTER TABLE event_analysis ADD COLUMN IF NOT EXISTS error VARCHAR"))
+        await conn.execute(text("ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS event_id VARCHAR"))
         # expiration_date used to be a string column; convert it so it can be compared as a date
         await conn.execute(text("""
             DO $$

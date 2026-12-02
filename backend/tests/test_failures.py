@@ -111,7 +111,7 @@ class PipelineFailureTest(unittest.IsolatedAsyncioTestCase):
         event = (await self.db.execute(select(EventAnalysis))).scalar_one()
         self.assertEqual((event.error, event.changes), ("RuntimeError: database lost", []))
         # The app is still told which cameras sent a photo, with no inventory changes
-        self.alert_hub.event_merged.assert_awaited_once_with({1}, [])
+        self.alert_hub.event_merged.assert_awaited_once_with({1}, [], "e1")
 
     async def test_successful_update_has_no_error(self):
         await self.add_analysis(status=AnalysisStatus.DONE, detections=[detection("carrot")])
@@ -121,7 +121,7 @@ class PipelineFailureTest(unittest.IsolatedAsyncioTestCase):
         event = (await self.db.execute(select(EventAnalysis))).scalar_one()
         self.assertIsNone(event.error)
         self.assertEqual(event.changes[0]["change"], "added")
-        self.alert_hub.event_merged.assert_awaited_once_with({1}, event.changes)
+        self.alert_hub.event_merged.assert_awaited_once_with({1}, event.changes, "e1")
 
     # Server restart
 

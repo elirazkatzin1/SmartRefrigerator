@@ -76,6 +76,8 @@ class Activity:
     kind: str  # door_opened | door_closed | photos | inventory
     message: str
     created_at: str  # ISO 8601 in UTC
+    # The door event it is about (photos, inventory), so the app can open that event's screen (SR-128)
+    event_id: str | None = None
 
 
 def _now_iso() -> str:
@@ -162,9 +164,9 @@ def inventory_message(changes: Iterable[dict]) -> str | None:
     return ". ".join(part for part in parts if part) or None
 
 
-async def _save_activity(kind: str, message: str, created_at: datetime) -> int:
+async def _save_activity(kind: str, message: str, created_at: datetime, event_id: str | None = None) -> int:
     async with AsyncSessionLocal() as db:
-        row = ActivityLog(kind=kind, message=message, created_at=created_at)
+        row = ActivityLog(kind=kind, message=message, created_at=created_at, event_id=event_id)
         db.add(row)
         await db.commit()
         return row.id
@@ -189,7 +191,7 @@ class AlertHub:
 
     def __init__(self, load_inventory: Callable[[], Awaitable[list[Inventory]]] = _load_inventory,
                  door_open_alert_s: float = DOOR_OPEN_ALERT_S, expected_cameras: int = EXPECTED_CAMERAS,
-                 save_activity: Callable[[str, str, datetime], Awaitable[int]] = _save_activity):
+                 save_activity: Callable[[str, str, datetime, str | None], Awaitable[int]] = _save_activity):
         self._load_inventory = load_inventory
         self._save_activity = save_activity
         self._door_open_alert_s = door_open_alert_s
@@ -223,17 +225,17 @@ class AlertHub:
             return
         await self._send({"type": "alerts", "alerts": await self.current_alerts()})
 
-    async def send_activity(self, kind: str, message: str) -> None:
+    async def send_activity(self, kind: str, message: str, event_id: str | None = None) -> None:
         """Save it to the history and tell every connected app that something just happened."""
         now = datetime.now(timezone.utc)
         try:
             # Stored in UTC without a timezone, like the other tables
-            activity_id = str(await self._save_activity(kind, message, now.replace(tzinfo=None)))
+            activity_id = str(await self._save_activity(kind, message, now.replace(tzinfo=None), event_id))
         except Exception:
             # E.g. the database is down: the apps still get it, it is only missing from the history
             logger.exception("could not save the activity", extra={"fields": {"kind": kind}})
             activity_id = f"{kind}:{now.isoformat()}"
-        activity = Activity(id=activity_id, kind=kind, message=message, created_at=now.isoformat())
+        activity = Activity(id=activity_id, kind=kind, message=message, created_at=now.isoformat(), event_id=event_id)
         await self._send({"type": "activity", "activity": asdict(activity)})
 
     async def _send(self, message: dict) -> None:
@@ -286,7 +288,8 @@ class AlertHub:
         log(logger, "door left open", seconds=self._door_open_alert_s)
         await self.broadcast()
 
-    async def event_merged(self, camera_ids: Iterable[int], changes: Iterable[dict] = ()) -> None:
+    async def event_merged(self, camera_ids: Iterable[int], changes: Iterable[dict] = (),
+                           event_id: str | None = None) -> None:
         """Called after a door-close event was merged into the inventory (camera_ids = the photos that arrived,
         changes = EventAnalysis.changes, empty when the inventory update failed)."""
         camera_ids = set(camera_ids)
@@ -307,10 +310,10 @@ class AlertHub:
             log(logger, "cameras missing from event", logging.WARNING, cameras=sorted(missing))
         # The inventory changed too, so the expiry alerts may have
         await self.broadcast()
-        await self.send_activity("photos", photos_message(camera_ids, missing))
+        await self.send_activity("photos", photos_message(camera_ids, missing), event_id)
         message = inventory_message(changes)
         if message:
-            await self.send_activity("inventory", message)
+            await self.send_activity("inventory", message, event_id)
 
     async def refresh_forever(self) -> None:
         """Resend the list periodically, so expiry alerts follow the date. Run as a task."""

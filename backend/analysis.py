@@ -79,7 +79,7 @@ async def sync_event(event: ReadyEvent) -> None:
 
     # Even when the inventory update failed, the event tells which cameras sent a photo
     try:
-        await alert_hub.event_merged(event.camera_ids, changes)
+        await alert_hub.event_merged(event.camera_ids, changes, event.event_id)
     except Exception:
         logger.exception("could not update the alerts", extra={"fields": {"event_id": event.event_id}})
 
