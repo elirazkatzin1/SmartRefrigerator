@@ -116,13 +116,22 @@ async def health_check():
 
 #מקבל את מצב הדלת ושומר בטבלה door_events
 @app.post("/api/v1/fridge/status", response_model=DoorStatusResponse, status_code=201)
-async def update_door_status(status: DoorStatusCreate, db: AsyncSession = Depends(get_db)):
+async def update_door_status(status: DoorStatusCreate, background_tasks: BackgroundTasks,
+                             db: AsyncSession = Depends(get_db)):
+    # The camera sends the status again when it got no answer in time (its upload queue retries), with
+    # the same uptime_ms. That is the same door event: answer with the saved one and change nothing
+    last = (await db.execute(select(DoorEvent).order_by(DoorEvent.id.desc()).limit(1))).scalar_one_or_none()
+    if last is not None and (last.door_open, last.uptime_ms) == (status.door_open, status.uptime_ms):
+        log(logger, "door status sent again, ignored", uptime_ms=status.uptime_ms)
+        return last
+
     event = DoorEvent(door_open=status.door_open, uptime_ms=status.uptime_ms)
     db.add(event)
     await db.commit()
     await db.refresh(event)
     log(logger, "door opened" if event.door_open else "door closed", uptime_ms=event.uptime_ms)
-    await alert_hub.door_changed(event.door_open)
+    # After the response, so the camera gets its answer right away, even if an app is slow to take the alert
+    background_tasks.add_task(alert_hub.door_changed, event.door_open)
     return event
 
 #מקבל תמונה כmultipart, שומר אותה בתיקייה storage/images/<מספר>_<event_id> ומפעיל את הניתוח ברקע
@@ -273,8 +282,8 @@ async def edit_inventory_item(item_id: int, update: InventoryItemUpdate, db: Asy
 #התראות בזמן אמת לאפליקציה: בכל שינוי נשלחת כל רשימת ההתראות הפעילות
 @app.websocket("/api/v1/ws/alerts")
 async def alerts_socket(websocket: WebSocket):
-    await alert_hub.connect(websocket)
     try:
+        await alert_hub.connect(websocket)
         # The app sends nothing; waiting for a message is how the server notices it disconnected
         while True:
             await websocket.receive_text()

@@ -1,6 +1,7 @@
 """Run inside the backend container: docker compose run --rm --no-deps web python -m unittest discover tests"""
 import asyncio
 import unittest
+from unittest import mock
 from datetime import date, datetime
 
 from alerts import AlertHub, Alert, inventory_message, item_alerts, missing_cameras, photos_message, sort_alerts
@@ -185,6 +186,21 @@ class AlertHubTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([(item["kind"], item["message"]) for item in self.app.activity],
                          [("photos", "Photos from cameras 1, 2 and 3"), ("inventory", "Added: Milk")])
+
+    async def test_an_app_that_stopped_answering_does_not_hold_up_the_others(self):
+        class HangingApp(FakeApp):
+            async def send_json(self, message):
+                await asyncio.sleep(60)
+
+        hanging = HangingApp()
+        # Added directly: connect() would wait on it too, sending it the current list
+        self.hub._clients.add(hanging)
+        with mock.patch("alerts.SEND_TIMEOUT_S", 0.05):
+            await asyncio.wait_for(self.hub.door_changed(True), 1)
+            # Dropped, so the next message doesn't wait for it again
+            await asyncio.wait_for(self.hub.door_changed(False), 1)
+
+        self.assertEqual([item["kind"] for item in self.app.activity], ["door_opened", "door_closed"])
 
     async def test_activity_is_sent_even_if_it_cannot_be_saved(self):
         async def broken(kind, message, created_at):

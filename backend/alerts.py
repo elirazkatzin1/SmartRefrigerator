@@ -48,6 +48,9 @@ DOOR_OPEN_ALERT_S = float(os.getenv("DOOR_OPEN_ALERT_S", "120"))
 EXPIRY_ALERT_DAYS = 2
 # Expiry alerts change when the day rolls over, without any event, so the list is resent this often
 REFRESH_INTERVAL_S = 600
+# How long to wait for one app to take a message. A phone that went to sleep can leave its connection
+# hanging without closing it, and a send to it then waits until the connection times out (~1 minute)
+SEND_TIMEOUT_S = 2
 # Days are counted on an Israel calendar, like in the app
 LOCAL_TZ = ZoneInfo("Asia/Jerusalem")
 
@@ -234,12 +237,19 @@ class AlertHub:
         await self._send({"type": "activity", "activity": asdict(activity)})
 
     async def _send(self, message: dict) -> None:
-        for websocket in list(self._clients):
-            try:
-                await websocket.send_json(message)
-            except Exception:
-                # The app went away without closing the connection
+        # To all apps at once, each with a time limit, so one app that stopped answering doesn't hold up
+        # the others or whatever is waiting for this send (e.g. the camera's door status request)
+        clients = list(self._clients)
+        results = await asyncio.gather(
+            *(asyncio.wait_for(websocket.send_json(message), SEND_TIMEOUT_S) for websocket in clients),
+            return_exceptions=True,
+        )
+        for websocket, result in zip(clients, results):
+            if isinstance(result, BaseException):
+                # The app went away without closing the connection, or stopped answering
                 self._clients.discard(websocket)
+                log(logger, "app dropped from alerts", logging.WARNING, error=type(result).__name__,
+                    clients=len(self._clients))
 
     @property
     def expected_cameras(self) -> int:
