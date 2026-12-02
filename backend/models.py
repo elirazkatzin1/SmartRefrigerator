@@ -138,3 +138,14 @@ class ShoppingItem(Base):
     # Checked off as bought; kept in a "Bought" section until the user clears it
     checked = Column(Boolean, nullable=False, default=False, server_default="false")
     created_at = Column(DateTime, default=datetime.utcnow)
+
+class FavoriteItem(Base):
+    """An item the user starred, to add to the shopping list with one tap (SR-129)."""
+    __tablename__ = "shopping_favorites"
+
+    id = Column(Integer, primary_key=True, index=True)
+    # What the app shows, as on the shopping list item it was starred from
+    name = Column(String, nullable=False)
+    # The catalog name when it is a known product, the same as ShoppingItem.product_name
+    product_name = Column(String, nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow)

@@ -31,18 +31,22 @@ from database import get_db
 from inventory.edit import InvalidEdit, apply_edit
 from log import configure_logging, log
 import shopping
-from models import ActivityLog, AnalysisStatus, DoorEvent, EventAnalysis, FridgeState, ImageAnalysis, Inventory, ShoppingItem
+from models import (ActivityLog, AnalysisStatus, DoorEvent, EventAnalysis, FavoriteItem, FridgeState, ImageAnalysis, Inventory,
+                    ShoppingItem)
 from schemas import (
     ActivityResponse,
     DoorStatusCreate,
     DoorStatusResponse,
     EventAnalysisResponse,
+    FavoriteCreate,
+    FavoriteResponse,
     FridgeStateResponse,
     InventoryItemResponse,
     InventoryItemUpdate,
     ShoppingItemCreate,
     ShoppingItemResponse,
     ShoppingItemUpdate,
+    SuggestionResponse,
 )
 from vision import detector
 from vision.calibration import undistort
@@ -335,6 +339,33 @@ async def add_shopping_item(item: ShoppingItemCreate, db: AsyncSession = Depends
 @app.delete("/api/v1/shopping-list/checked", status_code=204)
 async def clear_bought_items(db: AsyncSession = Depends(get_db)):
     await shopping.clear_checked(db)
+
+#מועדפים: פריטים שהמשתמש סימן בכוכב, כדי להוסיף לרשימה בלחיצה (SR-129)
+@app.get("/api/v1/shopping-list/favorites", response_model=list[FavoriteResponse])
+async def get_favorites(db: AsyncSession = Depends(get_db)):
+    return await shopping.list_favorites(db)
+
+#סימון פריט בכוכב. אם הוא כבר מועדף, מחזיר את הקיים
+@app.post("/api/v1/shopping-list/favorites", response_model=FavoriteResponse, status_code=201)
+async def add_favorite(favorite: FavoriteCreate, db: AsyncSession = Depends(get_db)):
+    try:
+        return await shopping.add_favorite(db, favorite.name)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+#הסרת כוכב
+@app.delete("/api/v1/shopping-list/favorites/{favorite_id}", status_code=204)
+async def delete_favorite(favorite_id: int, db: AsyncSession = Depends(get_db)):
+    favorite = await db.get(FavoriteItem, favorite_id)
+    if favorite is None:
+        raise HTTPException(status_code=404, detail="Favorite not found")
+    await db.delete(favorite)
+    await db.commit()
+
+#הצעות: מוצרים שנקנו לפחות פעמיים ואינם במקרר או ברשימה
+@app.get("/api/v1/shopping-list/suggestions", response_model=list[SuggestionResponse])
+async def get_suggestions(db: AsyncSession = Depends(get_db)):
+    return await shopping.suggestions(db)
 
 #סימון פריט כנקנה (או ביטול הסימון)
 @app.patch("/api/v1/shopping-list/{item_id}", response_model=ShoppingItemResponse)

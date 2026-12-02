@@ -126,6 +126,56 @@ class ShoppingListTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await shopping.clear_checked(self.db), 1)
         self.assertEqual(await self.names(), [("Olive oil", "manual", False)])
 
+    # Favorites (SR-129)
+
+    async def test_favorites_are_listed_alphabetically_and_linked_to_the_catalog(self):
+        await shopping.add_favorite(self.db, "olive oil")
+        await shopping.add_favorite(self.db, " Milk ")
+
+        favorites = await shopping.list_favorites(self.db)
+
+        self.assertEqual([(f.name, f.product_name) for f in favorites], [("Milk", "milk"), ("olive oil", None)])
+
+    async def test_starring_the_same_item_twice_keeps_one_favorite(self):
+        first = await shopping.add_favorite(self.db, "Milk")
+
+        self.assertEqual((await shopping.add_favorite(self.db, "חלב")).id, first.id)
+        self.assertEqual((await shopping.add_favorite(self.db, "MILK")).id, first.id)
+        self.assertEqual(len(await shopping.list_favorites(self.db)), 1)
+
+    # Suggestions (SR-129)
+
+    async def suggested(self):
+        return [(s["product_name"], s["purchases"]) for s in await shopping.suggestions(self.db)]
+
+    async def test_products_bought_twice_and_used_up_are_suggested_most_bought_first(self):
+        for _ in range(2):
+            await self.purchase("milk")
+        for _ in range(3):
+            await self.purchase("eggs")
+        await self.purchase("mustard")
+
+        self.assertEqual(await self.suggested(), [("eggs", 3), ("milk", 2)])
+        self.assertEqual((await shopping.suggestions(self.db))[0]["name_he"], "ביצים")
+
+    async def test_a_product_in_the_fridge_is_not_suggested(self):
+        await self.purchase("milk")
+        await self.purchase("milk", removed=False)
+
+        self.assertEqual(await self.suggested(), [])
+
+    async def test_a_product_on_the_list_is_not_suggested_even_once_bought(self):
+        await self.purchase("milk")
+        await self.purchase("milk")
+        item = await shopping.add_manual(self.db, "Milk")
+        self.assertEqual(await self.suggested(), [])
+
+        await shopping.set_checked(self.db, item, True)
+        self.assertEqual(await self.suggested(), [])
+
+        await shopping.clear_checked(self.db)
+        self.assertEqual(await self.suggested(), [("milk", 2)])
+
 
 if __name__ == "__main__":
     unittest.main()

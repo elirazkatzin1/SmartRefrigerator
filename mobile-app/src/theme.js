@@ -7,6 +7,8 @@ export const colors = {
   textMuted: '#6B7280',
   border: '#E5E7EB',
   danger: '#DC2626',
+  // A starred shopping item (SR-129)
+  star: '#F59E0B',
 };
 
 // Item color by days left until its expiration date (SR-123), the same rule for every product:

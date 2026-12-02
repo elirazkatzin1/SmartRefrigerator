@@ -131,6 +131,33 @@ class ShoppingItemResponse(BaseModel):
     created_at: datetime
 
 
+class FavoriteCreate(BaseModel):
+    """POST /api/v1/shopping-list/favorites: star an item."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=60)
+
+
+class FavoriteResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    product_name: Optional[str] = None
+    created_at: datetime
+
+
+class SuggestionResponse(BaseModel):
+    """GET /api/v1/shopping-list/suggestions: a product bought before that is not in the fridge or on the list."""
+    name: str
+    product_name: str
+    name_he: Optional[str] = None
+    # How many times the cameras saw it put in the fridge
+    purchases: int
+    # When it was last put in the fridge (UTC)
+    last_bought_at: datetime
+
+
 class ActivityResponse(BaseModel):
     """GET /api/v1/activity: one thing that happened in the fridge, as the WebSocket's activity messages."""
     id: str

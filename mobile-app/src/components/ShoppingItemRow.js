@@ -4,8 +4,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, spacing } from '../theme';
 
 // One line of the shopping list (SR-94): a check circle, the name, an "Auto-added" badge for
-// products added because they ran out, and a delete button
-export default function ShoppingItemRow({ item, onToggle, onDelete }) {
+// products added because they ran out, a star to keep it in Favorites (SR-129) and a delete button
+export default function ShoppingItemRow({ item, favorite, onToggle, onStar, onDelete }) {
   return (
     <View style={styles.row}>
       <Pressable
@@ -33,6 +33,16 @@ export default function ShoppingItemRow({ item, onToggle, onDelete }) {
           </View>
         )}
       </View>
+      <Pressable
+        style={styles.delete}
+        onPress={() => onStar(item)}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityState={{ selected: favorite }}
+        accessibilityLabel={favorite ? `Remove ${item.name} from favorites` : `Add ${item.name} to favorites`}
+      >
+        <Ionicons name={favorite ? 'star' : 'star-outline'} size={20} color={favorite ? colors.star : colors.textMuted} />
+      </Pressable>
       <Pressable style={styles.delete} onPress={() => onDelete(item)} hitSlop={8} accessibilityLabel={`Delete ${item.name}`}>
         <Ionicons name="trash-outline" size={20} color={colors.textMuted} />
       </Pressable>

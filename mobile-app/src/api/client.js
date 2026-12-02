@@ -116,6 +116,29 @@ export function clearBoughtItems() {
   return request('/shopping-list/checked', { method: 'DELETE' });
 }
 
+// Favorites and suggestions (SR-129)
+
+// GET /shopping-list/favorites: the starred items, alphabetically: [{ id, name, product_name }]
+export function getFavorites() {
+  return request('/shopping-list/favorites');
+}
+
+// POST /shopping-list/favorites: star an item. Starring one that is already starred returns that favorite
+export function addFavorite(name) {
+  return request('/shopping-list/favorites', { method: 'POST', body: { name } });
+}
+
+// DELETE /shopping-list/favorites/{id}
+export function deleteFavorite(id) {
+  return request(`/shopping-list/favorites/${id}`, { method: 'DELETE' });
+}
+
+// GET /shopping-list/suggestions: products bought at least twice that are not in the fridge or on
+// the list, most bought first: [{ name, product_name, name_he, purchases, last_bought_at }]
+export function getSuggestions() {
+  return request('/shopping-list/suggestions');
+}
+
 // GET /inventory/expired: items whose expiration date has passed
 export function getExpiredInventory() {
   return request('/inventory/expired');
