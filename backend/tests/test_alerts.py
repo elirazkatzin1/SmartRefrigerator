@@ -3,7 +3,7 @@ import asyncio
 import unittest
 from datetime import date, datetime
 
-from alerts import AlertHub, Alert, item_alerts, missing_cameras, photos_message, sort_alerts
+from alerts import AlertHub, Alert, inventory_message, item_alerts, missing_cameras, photos_message, sort_alerts
 from models import Inventory
 
 TODAY = date(2026, 11, 17)
@@ -87,6 +87,20 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(photos_message({3}, {1, 2}), "Photo from camera 3. Cameras 1 and 2 didn't send one")
         self.assertEqual(photos_message(set(), {1, 2}), "No camera sent a photo")
 
+    def test_inventory_message(self):
+        changes = [
+            {"product_name": "milk", "change": "added", "old_quantity": 0, "new_quantity": 1},
+            {"product_name": "tomato", "change": "quantity_changed", "old_quantity": 1, "new_quantity": 3},
+            {"product_name": "yogurt", "change": "quantity_changed", "old_quantity": 3, "new_quantity": 2},
+            {"product_name": "lemon", "change": "removed", "old_quantity": 1, "new_quantity": 0},
+            # Not seen but kept for now: not reported
+            {"product_name": "butter", "change": "missing", "old_quantity": 1, "new_quantity": 0},
+        ]
+        self.assertEqual(inventory_message(changes), "Added: Milk, Tomato x2. Taken out: Yogurt, Lemon")
+        self.assertEqual(inventory_message(changes[3:4]), "Taken out: Lemon")
+        self.assertIsNone(inventory_message(changes[4:]))
+        self.assertIsNone(inventory_message([]))
+
     def test_missing_cameras(self):
         self.assertEqual(missing_cameras({1, 3}, 4), {2, 4})
         self.assertEqual(missing_cameras({1, 2}, 2), set())
@@ -110,7 +124,14 @@ class AlertHubTest(unittest.IsolatedAsyncioTestCase):
         async def load_inventory():
             return self.inventory
 
-        self.hub = AlertHub(load_inventory=load_inventory, door_open_alert_s=0.05, expected_cameras=3)
+        self.saved = []
+
+        async def save_activity(kind, message, created_at):
+            self.saved.append((kind, message))
+            return len(self.saved)
+
+        self.hub = AlertHub(load_inventory=load_inventory, door_open_alert_s=0.05, expected_cameras=3,
+                            save_activity=save_activity)
         self.app = FakeApp()
         await self.hub.connect(self.app)
 
@@ -147,13 +168,34 @@ class AlertHubTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([item["kind"] for item in self.app.activity], ["door_opened", "door_closed"])
         self.assertEqual(self.app.activity[1]["message"], "The fridge door was closed")
-        self.assertNotEqual(self.app.activity[0]["id"], self.app.activity[1]["id"])
+        # Saved to the history, with its row id as the id
+        self.assertEqual([item["id"] for item in self.app.activity], ["1", "2"])
+        self.assertEqual([kind for kind, _ in self.saved], ["door_opened", "door_closed"])
 
     async def test_merged_event_tells_which_cameras_sent_photos(self):
         await self.hub.event_merged({1, 3})
 
         self.assertEqual([(item["kind"], item["message"]) for item in self.app.activity],
                          [("photos", "Photos from cameras 1 and 3. Camera 2 didn't send one")])
+
+    async def test_merged_event_lists_the_inventory_changes(self):
+        await self.hub.event_merged({1, 2, 3}, [
+            {"product_name": "milk", "change": "added", "old_quantity": 0, "new_quantity": 1},
+        ])
+
+        self.assertEqual([(item["kind"], item["message"]) for item in self.app.activity],
+                         [("photos", "Photos from cameras 1, 2 and 3"), ("inventory", "Added: Milk")])
+
+    async def test_activity_is_sent_even_if_it_cannot_be_saved(self):
+        async def broken(kind, message, created_at):
+            raise ConnectionError("database down")
+
+        self.hub._save_activity = broken
+        with self.assertLogs("alerts", level="ERROR"):
+            await self.hub.door_changed(True)
+
+        self.assertEqual(self.app.activity[0]["kind"], "door_opened")
+        self.assertTrue(self.app.activity[0]["id"].startswith("door_opened:"))
 
     async def test_offline_cameras_lists_the_missing_ones(self):
         self.assertEqual(self.hub.offline_cameras(), [])

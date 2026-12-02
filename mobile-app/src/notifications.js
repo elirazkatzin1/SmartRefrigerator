@@ -25,7 +25,7 @@ Notifications.setNotificationHandler({
 });
 
 // Which notifications the user wants (Settings, SR-95); set by the root layout from the stored settings
-let preferences = { expiry: true, door: true, camera: true, doorActivity: true, photos: true };
+let preferences = { expiry: true, door: true, camera: true, doorActivity: true, photos: true, inventory: true };
 
 export function setNotificationPreferences(notify) {
   preferences = notify;
@@ -121,11 +121,18 @@ export async function notifyAlert(alert) {
   }
 }
 
-const ACTIVITY_TITLES = { door_opened: 'Door opened', door_closed: 'Door closed', photos: 'Photos received' };
+const ACTIVITY_TITLES = {
+  door_opened: 'Door opened',
+  door_closed: 'Door closed',
+  photos: 'Photos received',
+  inventory: 'Fridge updated',
+};
+// The Settings switch of each kind
+const ACTIVITY_PREFERENCES = { door_opened: 'doorActivity', door_closed: 'doorActivity', photos: 'photos', inventory: 'inventory' };
 
 // Show an activity message (door opened or closed, photos received) right away
 export async function notifyActivity(activity) {
-  if (!preferences[activity.kind === 'photos' ? 'photos' : 'doorActivity']) return;
+  if (!preferences[ACTIVITY_PREFERENCES[activity.kind]]) return;
   if (!(await ensureNotificationPermission())) return;
   try {
     await Notifications.scheduleNotificationAsync({

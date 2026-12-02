@@ -89,6 +89,17 @@ class EventAnalysis(Base):
     error = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
 
+class ActivityLog(Base):
+    """Things that happened in the fridge, for the app's notification history: the door opened or closed,
+    which cameras sent photos, what changed in the inventory (alerts.Activity)."""
+    __tablename__ = "activity_log"
+
+    id = Column(Integer, primary_key=True, index=True)
+    # door_opened | door_closed | photos | inventory
+    kind = Column(String, nullable=False)
+    message = Column(String, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
 class FridgeState(Base):
     __tablename__ = "fridge_state"
 

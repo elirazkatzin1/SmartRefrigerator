@@ -80,6 +80,11 @@ export function updateInventoryItem(id, changes) {
 }
 
 // GET /fridge/state: last door event, last photo and missing cameras (Settings, SR-95)
+// The latest things that happened in the fridge, newest first: [{ id, kind, message, created_at }]
+export function getActivity() {
+  return request('/activity');
+}
+
 export function getFridgeState() {
   return request('/fridge/state');
 }

@@ -21,6 +21,8 @@ Besides the list, the server sends one-off activity messages, which the app show
 and doesn't keep: {"type": "activity", "activity": {...}}. Activity kinds:
 - door_opened / door_closed: every door status from the door sensor.
 - photos: a door-close event was merged; which cameras sent a photo, and which didn't.
+- inventory: what that event changed in the inventory: the products added and the ones taken out.
+Each activity is also saved (ActivityLog), so the app can show the history: GET /api/v1/activity.
 """
 import asyncio
 import logging
@@ -36,7 +38,7 @@ from sqlalchemy import select
 from database import AsyncSessionLocal
 from inventory.event_collector import EXPECTED_CAMERAS
 from log import log
-from models import Inventory
+from models import ActivityLog, Inventory
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +70,7 @@ class Alert:
 class Activity:
     """Something that just happened in the fridge: shown once as a notification, not kept in the list."""
     id: str
-    kind: str  # door_opened | door_closed | photos
+    kind: str  # door_opened | door_closed | photos | inventory
     message: str
     created_at: str  # ISO 8601 in UTC
 
@@ -137,6 +139,34 @@ def photos_message(camera_ids: Iterable[int], missing: Iterable[int]) -> str:
     return message
 
 
+def _with_count(name: str, count: int) -> str:
+    return name if count == 1 else f"{name} x{count}"
+
+
+def inventory_message(changes: Iterable[dict]) -> str | None:
+    """E.g. "Added: Milk, Tomato x2. Taken out: Lemon", from EventAnalysis.changes. None when nothing changed.
+
+    Products not seen but kept for now ("missing", they may be hidden) are not reported as taken out.
+    """
+    added, taken = [], []
+    for change in changes:
+        delta = (change["new_quantity"] or 0) - (change["old_quantity"] or 0)
+        if change["change"] == "missing" or delta == 0:
+            continue
+        name = _display_name(change["product_name"])
+        (added if delta > 0 else taken).append(_with_count(name, abs(delta)))
+    parts = [f"Added: {', '.join(added)}" if added else None, f"Taken out: {', '.join(taken)}" if taken else None]
+    return ". ".join(part for part in parts if part) or None
+
+
+async def _save_activity(kind: str, message: str, created_at: datetime) -> int:
+    async with AsyncSessionLocal() as db:
+        row = ActivityLog(kind=kind, message=message, created_at=created_at)
+        db.add(row)
+        await db.commit()
+        return row.id
+
+
 def sort_alerts(alerts: list[Alert]) -> list[Alert]:
     """Most severe first. Within a severity: door and camera alerts (newest first), then expiry alerts
     (the soonest expiration first)."""
@@ -155,8 +185,10 @@ class AlertHub:
     """Keeps the active alerts and the connected apps, and sends every app the list when it changes."""
 
     def __init__(self, load_inventory: Callable[[], Awaitable[list[Inventory]]] = _load_inventory,
-                 door_open_alert_s: float = DOOR_OPEN_ALERT_S, expected_cameras: int = EXPECTED_CAMERAS):
+                 door_open_alert_s: float = DOOR_OPEN_ALERT_S, expected_cameras: int = EXPECTED_CAMERAS,
+                 save_activity: Callable[[str, str, datetime], Awaitable[int]] = _save_activity):
         self._load_inventory = load_inventory
+        self._save_activity = save_activity
         self._door_open_alert_s = door_open_alert_s
         self._expected_cameras = expected_cameras
         self._clients: set[WebSocket] = set()
@@ -189,9 +221,16 @@ class AlertHub:
         await self._send({"type": "alerts", "alerts": await self.current_alerts()})
 
     async def send_activity(self, kind: str, message: str) -> None:
-        """Tell every connected app that something just happened (not kept: an app that isn't connected misses it)."""
-        created_at = _now_iso()
-        activity = Activity(id=f"{kind}:{created_at}", kind=kind, message=message, created_at=created_at)
+        """Save it to the history and tell every connected app that something just happened."""
+        now = datetime.now(timezone.utc)
+        try:
+            # Stored in UTC without a timezone, like the other tables
+            activity_id = str(await self._save_activity(kind, message, now.replace(tzinfo=None)))
+        except Exception:
+            # E.g. the database is down: the apps still get it, it is only missing from the history
+            logger.exception("could not save the activity", extra={"fields": {"kind": kind}})
+            activity_id = f"{kind}:{now.isoformat()}"
+        activity = Activity(id=activity_id, kind=kind, message=message, created_at=now.isoformat())
         await self._send({"type": "activity", "activity": asdict(activity)})
 
     async def _send(self, message: dict) -> None:
@@ -237,8 +276,9 @@ class AlertHub:
         log(logger, "door left open", seconds=self._door_open_alert_s)
         await self.broadcast()
 
-    async def event_merged(self, camera_ids: Iterable[int]) -> None:
-        """Called after a door-close event was merged into the inventory (camera_ids = the photos that arrived)."""
+    async def event_merged(self, camera_ids: Iterable[int], changes: Iterable[dict] = ()) -> None:
+        """Called after a door-close event was merged into the inventory (camera_ids = the photos that arrived,
+        changes = EventAnalysis.changes, empty when the inventory update failed)."""
         camera_ids = set(camera_ids)
         missing = missing_cameras(camera_ids, self._expected_cameras)
         for camera_id in range(1, self._expected_cameras + 1):
@@ -258,6 +298,9 @@ class AlertHub:
         # The inventory changed too, so the expiry alerts may have
         await self.broadcast()
         await self.send_activity("photos", photos_message(camera_ids, missing))
+        message = inventory_message(changes)
+        if message:
+            await self.send_activity("inventory", message)
 
     async def refresh_forever(self) -> None:
         """Resend the list periodically, so expiry alerts follow the date. Run as a task."""

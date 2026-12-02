@@ -2,7 +2,7 @@ import asyncio
 import logging
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -14,6 +14,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Response,
     UploadFile,
     WebSocket,
@@ -30,8 +31,9 @@ from database import get_db
 from inventory.edit import InvalidEdit, apply_edit
 from log import configure_logging, log
 import shopping
-from models import AnalysisStatus, DoorEvent, EventAnalysis, FridgeState, ImageAnalysis, Inventory, ShoppingItem
+from models import ActivityLog, AnalysisStatus, DoorEvent, EventAnalysis, FridgeState, ImageAnalysis, Inventory, ShoppingItem
 from schemas import (
+    ActivityResponse,
     DoorStatusCreate,
     DoorStatusResponse,
     EventAnalysisResponse,
@@ -293,6 +295,17 @@ async def get_fridge_state(db: AsyncSession = Depends(get_db)):
         expected_cameras=alert_hub.expected_cameras,
         offline_cameras=alert_hub.offline_cameras(),
     )
+
+# Activity history for the Home screen: door opened or closed, which cameras sent photos, what changed
+@app.get("/api/v1/activity", response_model=list[ActivityResponse])
+async def get_activity(limit: int = Query(50, ge=1, le=200), db: AsyncSession = Depends(get_db)):
+    rows = (await db.execute(
+        select(ActivityLog).order_by(ActivityLog.created_at.desc(), ActivityLog.id.desc()).limit(limit)
+    )).scalars()
+    # The same shape as the WebSocket's activity messages, so the app can merge both
+    # Stored in UTC without a timezone: say so, or the phone would read it as local time
+    return [ActivityResponse(id=str(row.id), kind=row.kind, message=row.message,
+                             created_at=row.created_at.replace(tzinfo=timezone.utc)) for row in rows]
 
 #רשימת הקניות: קודם מה שעוד צריך לקנות, אחר כך מה שכבר נקנה
 @app.get("/api/v1/shopping-list", response_model=list[ShoppingItemResponse])

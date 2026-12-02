@@ -124,6 +124,15 @@ class ShoppingItemResponse(BaseModel):
     created_at: datetime
 
 
+class ActivityResponse(BaseModel):
+    """GET /api/v1/activity: one thing that happened in the fridge, as the WebSocket's activity messages."""
+    id: str
+    kind: Literal["door_opened", "door_closed", "photos", "inventory"]
+    message: str
+    # UTC
+    created_at: datetime
+
+
 class FridgeStateResponse(BaseModel):
     """GET /api/v1/fridge/state: what the server last heard from the fridge, for the Settings screen (SR-95).
     The cameras send no heartbeat, so their latest activity is the best sign that they work."""

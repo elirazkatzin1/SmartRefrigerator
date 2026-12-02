@@ -53,8 +53,9 @@ async def sync_event(event: ReadyEvent) -> None:
     If any step fails, nothing of the inventory update is committed (the session rolls back), so the
     existing inventory doesn't change, and the event is recorded with the error instead.
     """
+    changes = []
     try:
-        removed = await _update_inventory(event)
+        removed, changes = await _update_inventory(event)
     except Exception as error:
         logger.exception("inventory update failed, inventory left unchanged",
                          extra={"fields": {"event_id": event.event_id, "error": _describe(error)}})
@@ -78,13 +79,13 @@ async def sync_event(event: ReadyEvent) -> None:
 
     # Even when the inventory update failed, the event tells which cameras sent a photo
     try:
-        await alert_hub.event_merged(event.camera_ids)
+        await alert_hub.event_merged(event.camera_ids, changes)
     except Exception:
         logger.exception("could not update the alerts", extra={"fields": {"event_id": event.event_id}})
 
 
-async def _update_inventory(event: ReadyEvent) -> set[str]:
-    """Returns the names of the products removed from the inventory in this event."""
+async def _update_inventory(event: ReadyEvent) -> tuple[set[str], list[dict]]:
+    """Returns the names of the products removed from the inventory in this event, and the changes recorded."""
     async with AsyncSessionLocal() as db:
         detections_by_camera = await analyzed_detections(db, event.event_id)
         snapshot = merge_detections(detections_by_camera)
@@ -113,7 +114,7 @@ async def _update_inventory(event: ReadyEvent) -> set[str]:
         by_kind.setdefault(change["change"], []).append(entry)
     log(logger, "inventory updated", event_id=event.event_id, cameras=sorted(event.camera_ids),
         timed_out=event.timed_out, products=len(snapshot), **by_kind)
-    return removed
+    return removed, recorded
 
 
 collector = EventCollector(sync_event)
