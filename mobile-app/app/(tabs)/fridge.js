@@ -4,13 +4,17 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { getInventory } from '../../src/api/client';
+import { CATEGORY_STYLES, NO_CATEGORY } from '../../src/categories';
+import CategoryGrid from '../../src/components/CategoryGrid';
 import EditItemModal from '../../src/components/EditItemModal';
 import FilterDropdown from '../../src/components/FilterDropdown';
 import InventoryItemRow from '../../src/components/InventoryItemRow';
+import ProductDetailModal from '../../src/components/ProductDetailModal';
 import { EmptyState, ErrorState, LoadingState } from '../../src/components/StateViews';
 import { useApi } from '../../src/hooks/useApi';
+import { groupByProduct, hasStatus } from '../../src/inventoryGroups';
 import { syncExpiryReminders } from '../../src/notifications';
-import { colors, expiryColors, formatProductName, getExpiryStatus, SOON_MAX_DAYS, spacing } from '../../src/theme';
+import { colors, expiryColors, formatProductName, SOON_MAX_DAYS, spacing } from '../../src/theme';
 
 // While the Fridge tab is open, reload in the background this often. The backend has no
 // push channel yet, so this is how a door-close event shows up in the list. Once the
@@ -18,7 +22,6 @@ import { colors, expiryColors, formatProductName, getExpiryStatus, SOON_MAX_DAYS
 const AUTO_REFRESH_MS = 15000;
 
 const ALL = 'all';
-const NO_CATEGORY = 'none';
 
 // Values match getExpiryStatus(), so the filter follows the same rule as the colors
 const EXPIRY_OPTIONS = [
@@ -28,18 +31,6 @@ const EXPIRY_OPTIONS = [
   { value: 'expired', label: 'Expired' },
   { value: 'unknown', label: 'No expiry date' },
 ];
-
-// Category options from the items in the fridge, so only categories that exist are offered.
-// The selected category stays in the list even if its last item was just taken out.
-function categoryOptions(items, selected) {
-  const names = new Set(items.map((item) => item.category ?? NO_CATEGORY));
-  if (selected !== ALL) names.add(selected);
-  const sorted = [...names].sort((a, b) => (a === NO_CATEGORY) - (b === NO_CATEGORY) || a.localeCompare(b));
-  return [
-    { value: ALL, label: 'All' },
-    ...sorted.map((name) => ({ value: name, label: name === NO_CATEGORY ? 'No category' : name })),
-  ];
-}
 
 // What a search looks at: the English name ("Cream cheese", also "cream_cheese"), the Hebrew name
 // and the category
@@ -51,10 +42,12 @@ function searchText(item) {
     .replace(/_/g, ' ');
 }
 
-function matchesFilters(item, category, expiry, query) {
-  if (query && !searchText(item).includes(query)) return false;
-  if (category !== ALL && (item.category ?? NO_CATEGORY) !== category) return false;
-  if (expiry !== ALL && getExpiryStatus(item.expiration_date) !== expiry) return false;
+// group: one product with all its purchases (inventoryGroups.groupByProduct). It matches when any of
+// its purchases is in the category or expiry status
+function matchesFilters(group, category, expiry, query) {
+  if (query && !searchText(group).includes(query)) return false;
+  if (category !== ALL && !group.rows.some((row) => (row.category ?? NO_CATEGORY) === category)) return false;
+  if (expiry !== ALL && !hasStatus(group, expiry)) return false;
   return true;
 }
 
@@ -79,7 +72,7 @@ function ExpiryStat({ status, label, count, active, onPress }) {
 // (6 tomatoes count as 1 product and 6 units), and how many are expiring soon or expired (SR-123)
 function InventorySummary({ items, expiry, onFilter }) {
   const units = items.reduce((sum, item) => sum + (item.quantity ?? 1), 0);
-  const count = (status) => items.filter((item) => getExpiryStatus(item.expiration_date) === status).length;
+  const count = (status) => items.filter((group) => hasStatus(group, status)).length;
   const toggle = (status) => onFilter(expiry === status ? ALL : status);
   return (
     <View style={styles.summary}>
@@ -117,7 +110,8 @@ function InventorySummary({ items, expiry, onFilter }) {
 // How long the "Changes saved" confirmation stays on screen
 const SAVED_MESSAGE_MS = 2500;
 
-// Fridge tab: inventory list with category and expiry filters (SR-89, SR-90, SR-123)
+// Fridge tab: a colored tile per category; tapping one, searching or tapping an expiry counter shows the
+// list, with an expiry filter (SR-89, SR-90, SR-123)
 // and editing an item (SR-91)
 export default function FridgeScreen() {
   const { data, loading, refreshing, error, reload, setData } = useApi(getInventory);
@@ -125,6 +119,8 @@ export default function FridgeScreen() {
   const [expiry, setExpiry] = useState(ALL);
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null);
+  // The product whose details are open, by product_name, so they follow the list as it reloads
+  const [opened, setOpened] = useState(null);
   const [savedName, setSavedName] = useState(null);
 
   // Keep the expiry reminders in step with what is on screen, e.g. right after an edit (SR-93)
@@ -156,7 +152,9 @@ export default function FridgeScreen() {
     }, [reload])
   );
 
-  const items = data ?? [];
+  // One entry per product, with all its purchases
+  const items = useMemo(() => groupByProduct(data ?? []), [data]);
+  const openedGroup = items.find((group) => group.product_name === opened) ?? null;
   // Case and extra spaces don't matter
   const query = search.trim().toLowerCase().replace(/\s+/g, ' ');
   const filtered = useMemo(
@@ -164,6 +162,9 @@ export default function FridgeScreen() {
     [items, category, expiry, query]
   );
   const filtering = category !== ALL || expiry !== ALL || query !== '';
+  // No category, expiry or search chosen: the category tiles instead of a list
+  const browsing = !filtering;
+  const categoryStyle = CATEGORY_STYLES[category] ?? CATEGORY_STYLES[NO_CATEGORY];
   const clearFilters = () => {
     setCategory(ALL);
     setExpiry(ALL);
@@ -177,9 +178,9 @@ export default function FridgeScreen() {
   return (
     <>
       <FlatList
-        data={filtered}
-        keyExtractor={(item) => String(item.id)}
-        contentContainerStyle={[styles.list, !filtered.length && styles.emptyList]}
+        data={browsing ? [] : filtered}
+        keyExtractor={(group) => group.product_name}
+        contentContainerStyle={[styles.list, (browsing || !filtered.length) && styles.emptyList]}
         refreshing={refreshing}
         onRefresh={reload}
         // A tap on a product while the keyboard is open opens it, instead of only closing the keyboard
@@ -210,31 +211,44 @@ export default function FridgeScreen() {
                   )}
                 </View>
                 <InventorySummary items={items} expiry={expiry} onFilter={setExpiry} />
-                <View style={styles.filters}>
-                  <FilterDropdown
-                    title="Category"
-                    options={categoryOptions(items, category)}
-                    value={category}
-                    onChange={setCategory}
-                  />
-                  <FilterDropdown title="Expiry" options={EXPIRY_OPTIONS} value={expiry} onChange={setExpiry} />
-                </View>
                 {filtering && (
-                  <View style={styles.filterStatus}>
+                  <>
+                    <View style={styles.filters}>
+                      <Pressable
+                        style={styles.back}
+                        onPress={clearFilters}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Back to the categories"
+                      >
+                        <Ionicons name="chevron-back" size={18} color={colors.primary} />
+                        <Text style={styles.clear}>Categories</Text>
+                      </Pressable>
+                      <FilterDropdown title="Expiry" options={EXPIRY_OPTIONS} value={expiry} onChange={setExpiry} />
+                    </View>
+                    {category !== ALL && (
+                      <View style={styles.categoryTitle}>
+                        <View style={[styles.categoryIcon, { backgroundColor: categoryStyle.color }]}>
+                          <Ionicons name={categoryStyle.icon} size={18} color="#fff" />
+                        </View>
+                        <Text style={[styles.categoryName, { color: categoryStyle.color }]}>
+                          {category === NO_CATEGORY ? 'No category' : category}
+                        </Text>
+                      </View>
+                    )}
                     <Text style={styles.filterCount}>
                       Showing {filtered.length} of {items.length}
                     </Text>
-                    <Pressable onPress={clearFilters} hitSlop={8}>
-                      <Text style={styles.clear}>Clear filters</Text>
-                    </Pressable>
-                  </View>
+                  </>
                 )}
               </>
             )}
           </>
         }
         ListEmptyComponent={
-          items.length === 0 ? (
+          browsing && items.length > 0 ? (
+            <CategoryGrid items={items} onSelect={setCategory} />
+          ) : items.length === 0 ? (
             <EmptyState icon="snow-outline" title="The fridge is empty" message="Items appear here after the cameras detect them." />
           ) : (
             <View style={styles.noMatch}>
@@ -248,8 +262,10 @@ export default function FridgeScreen() {
             </View>
           )
         }
-        renderItem={({ item }) => <InventoryItemRow item={item} onEdit={setEditing} />}
+        renderItem={({ item }) => <InventoryItemRow group={item} onOpen={(group) => setOpened(group.product_name)} />}
       />
+      {/* Hidden while one of its purchases is being edited, and back after */}
+      <ProductDetailModal group={editing ? null : openedGroup} onClose={() => setOpened(null)} onEdit={setEditing} />
       <EditItemModal item={editing} onClose={() => setEditing(null)} onSaved={onSaved} />
       {savedName && (
         <View style={styles.saved} pointerEvents="none">
@@ -306,14 +322,12 @@ const styles = StyleSheet.create({
   totalNumber: { fontSize: 34, fontWeight: '700', color: colors.primary },
   totalLabel: { fontSize: 16, fontWeight: '600', color: colors.text },
   totalSub: { fontSize: 13, color: colors.textMuted, marginTop: 2 },
-  filters: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },
-  filterStatus: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: spacing.sm,
-  },
-  filterCount: { fontSize: 13, color: colors.textMuted },
+  filters: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginTop: spacing.md },
+  back: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  categoryTitle: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.md },
+  categoryIcon: { width: 30, height: 30, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  categoryName: { fontSize: 20, fontWeight: '700' },
+  filterCount: { fontSize: 13, color: colors.textMuted, marginTop: spacing.sm },
   clear: { fontSize: 14, fontWeight: '600', color: colors.primary },
   noMatch: { flex: 1, alignItems: 'center', paddingBottom: spacing.lg },
   clearButton: {
