@@ -184,15 +184,23 @@ class AlertHubTest(unittest.IsolatedAsyncioTestCase):
             {"product_name": "milk", "change": "added", "old_quantity": 0, "new_quantity": 1},
         ])
 
+        # Only one notification: what changed
+        self.assertEqual([(item["kind"], item["message"]) for item in self.app.activity], [("inventory", "Added: Milk")])
+
+    async def test_inventory_change_tells_a_missing_camera(self):
+        await self.hub.event_merged({1, 3}, [
+            {"product_name": "milk", "change": "removed", "old_quantity": 1, "new_quantity": 0},
+        ])
+
         self.assertEqual([(item["kind"], item["message"]) for item in self.app.activity],
-                         [("photos", "Photos from cameras 1, 2 and 3"), ("inventory", "Added: Milk")])
+                         [("inventory", "Taken out: Milk. Camera 2 didn't send a photo")])
 
     async def test_merged_event_activity_tells_which_event_it_is(self):
         await self.hub.event_merged({1, 2, 3}, [
             {"product_name": "milk", "change": "added", "old_quantity": 0, "new_quantity": 1},
         ], "0042_abc")
 
-        self.assertEqual([item["event_id"] for item in self.app.activity], ["0042_abc", "0042_abc"])
+        self.assertEqual([item["event_id"] for item in self.app.activity], ["0042_abc"])
 
     async def test_door_activity_has_no_event(self):
         await self.hub.door_changed(True)

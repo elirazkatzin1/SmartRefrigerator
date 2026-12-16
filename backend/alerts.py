@@ -310,10 +310,14 @@ class AlertHub:
             log(logger, "cameras missing from event", logging.WARNING, cameras=sorted(missing))
         # The inventory changed too, so the expiry alerts may have
         await self.broadcast()
-        await self.send_activity("photos", photos_message(camera_ids, missing), event_id)
+        # One notification per merge: what changed (and which camera is missing), or else which cameras sent photos
         message = inventory_message(changes)
         if message:
+            if missing:
+                message += f". Camera{'s' if len(missing) > 1 else ''} {_join(missing)} didn't send a photo"
             await self.send_activity("inventory", message, event_id)
+        else:
+            await self.send_activity("photos", photos_message(camera_ids, missing), event_id)
 
     async def refresh_forever(self) -> None:
         """Resend the list periodically, so expiry alerts follow the date. Run as a task."""

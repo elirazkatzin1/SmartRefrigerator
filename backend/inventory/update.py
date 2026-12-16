@@ -51,9 +51,22 @@ def take_from_rows(rows: list[RowQuantity], amount: int) -> dict[int, int]:
     return new_quantities
 
 
+def _missing_camera_saw_it(row: Inventory, cameras_analyzed: set[int] | None) -> bool:
+    """One of the cameras that last saw this row did not send (or fail) its image of this event."""
+    return cameras_analyzed is not None and bool(row.last_seen_by) and not set(row.last_seen_by) <= cameras_analyzed
+
+
 async def apply_quantities(db: AsyncSession, snapshot: dict[str, SnapshotItem], changes: list[ProductChange],
-                           seen_at: datetime) -> None:
-    """Update the inventory to the snapshot's quantities. The caller commits."""
+                           seen_at: datetime, cameras_analyzed: set[int] | None = None) -> set[str]:
+    """Update the inventory to the snapshot's quantities. The caller commits.
+
+    A lower count is held, and the product left as it is, when one of the cameras that last saw it is
+    missing from cameras_analyzed: the items it saw may simply be in its missing photo. If that photo
+    arrives late, the event is merged again with it (analysis.remerge_event). None applies every change.
+
+    Returns the names of the products whose lower count was held.
+    """
+    held = set()
     for change in changes:
         if change.change == ChangeType.REMOVED:
             continue
@@ -63,6 +76,9 @@ async def apply_quantities(db: AsyncSession, snapshot: dict[str, SnapshotItem], 
         )).scalars().all()
 
         added = change.new_quantity - change.old_quantity
+        if added < 0 and any(_missing_camera_saw_it(row, cameras_analyzed) for row in rows):
+            held.add(change.product_name)
+            continue
         if added > 0:
             rows.append(Inventory(
                 product_name=item.product_name,
@@ -96,16 +112,20 @@ async def apply_quantities(db: AsyncSession, snapshot: dict[str, SnapshotItem], 
                 row.last_seen_by = sorted(item.camera_ids)
                 row.confidence = item.confidence
                 row.missed_events = 0
+    return held
 
 
 async def apply_removals(db: AsyncSession, changes: list[ProductChange], event_time: datetime,
-                         cameras_analyzed: set[int] | None = None) -> set[str]:
+                         cameras_analyzed: set[int] | None = None, already_counted: set[int] | None = None) -> set[str]:
     """Count one more miss for every product the cameras didn't see, and remove the products that
     were missing from REMOVAL_TOLERANCE_EVENTS events in a row. The caller commits.
 
     cameras_analyzed are the cameras whose image of this event was analyzed. A product only counts a
     miss if one of the cameras that last saw it is among them: when those cameras' images are missing
     or failed, not seeing the product says nothing about it. None counts every product (no camera info).
+
+    already_counted are the cameras of this same event that were merged before, when it is merged again
+    with a photo that arrived late: a product that already counted its miss from them doesn't count it twice.
 
     Returns the names of the products that were removed in this event.
 
@@ -125,6 +145,8 @@ async def apply_removals(db: AsyncSession, changes: list[ProductChange], event_t
         )).scalars().all()
         for row in rows:
             if cameras_analyzed is not None and row.last_seen_by and not set(row.last_seen_by) & cameras_analyzed:
+                continue
+            if already_counted is not None and (not row.last_seen_by or set(row.last_seen_by) & already_counted):
                 continue
             row.missed_events += 1
             if row.missed_events >= REMOVAL_TOLERANCE_EVENTS:

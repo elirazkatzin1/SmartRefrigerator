@@ -78,14 +78,18 @@ class MergeDetectionsTest(unittest.TestCase):
 class FridgeLayoutTest(unittest.TestCase):
     """The real layout in inventory.camera_layout (event 0032_98dec90b9e9481a4), positions as measured."""
 
-    def test_products_between_the_upper_cameras_are_counted_once(self):
+    def test_eggs_and_white_cheese_between_the_upper_cameras(self):
+        # Event 9c19d15b490fef98: the white cheese and the egg cut off between the two cameras are seen by
+        # both; camera 1's egg in front of the white cheese and camera 4's whole egg only by one. 5 eggs
         snapshot = merge_detections({
-            1: [detection("mustard", x=0.83), detection("butter", x=0.90), detection("mayonnaise", x=0.97)],
-            4: [detection("mustard", x=0.05), detection("butter", x=0.09), detection("mayonnaise", x=0.21)],
+            1: [detection("mustard", x=0.36), detection("eggs", x=0.53), detection("white_cheese", x=0.64),
+                detection("eggs", x=0.71), detection("eggs", x=0.92)],
+            4: [detection("eggs", x=0.03), detection("white_cheese", x=0.05), detection("eggs", x=0.12),
+                detection("cream_cheese", x=0.30), detection("eggs", x=0.53), detection("rich_cream", x=0.58)],
         })
 
         self.assertEqual({name: item.quantity for name, item in snapshot.items()},
-                         {"mustard": 1, "butter": 1, "mayonnaise": 1})
+                         {"mustard": 1, "eggs": 5, "white_cheese": 1, "cream_cheese": 1, "rich_cream": 1})
 
     def test_cucumbers_between_the_lower_cameras_take_the_higher_count(self):
         # Camera 2 sees all 3 cucumbers, camera 3 two of them
