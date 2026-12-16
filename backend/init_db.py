@@ -26,6 +26,26 @@ async def init_db():
         ))
         await conn.execute(text("ALTER TABLE event_analysis ADD COLUMN IF NOT EXISTS error VARCHAR"))
         await conn.execute(text("ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS event_id VARCHAR"))
+        # Corrections of one box on a photo, and missing products (SR-128 stage 2)
+        await conn.execute(text("""
+            ALTER TABLE detection_corrections
+                ADD COLUMN IF NOT EXISTS analysis_id INTEGER,
+                ADD COLUMN IF NOT EXISTS bbox JSONB,
+                ALTER COLUMN detected_product DROP NOT NULL,
+                DROP CONSTRAINT IF EXISTS detection_corrections_event_id_detected_product_key
+        """))
+        await conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_detection_corrections_analysis_id ON detection_corrections (analysis_id)"
+        ))
+        # Link activity saved before activity_log.event_id existed to its door event: it was saved right after
+        # the event was analyzed
+        await conn.execute(text("""
+            UPDATE activity_log a SET event_id = (
+                SELECT e.event_id FROM event_analysis e
+                WHERE e.created_at <= a.created_at AND e.created_at > a.created_at - interval '30 seconds'
+                ORDER BY e.created_at DESC LIMIT 1)
+            WHERE a.event_id IS NULL AND a.kind IN ('photos', 'inventory')
+        """))
         # expiration_date used to be a string column; convert it so it can be compared as a date
         await conn.execute(text("""
             DO $$

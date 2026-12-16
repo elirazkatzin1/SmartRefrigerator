@@ -241,11 +241,16 @@ async def _get_event(db: AsyncSession, event_id: str) -> EventAnalysis:
 async def get_event(event_id: str, db: AsyncSession = Depends(get_db)):
     return await _event_response(db, await _get_event(db, event_id))
 
-#תיקון זיהוי: המוצר שזוהה הוא בעצם מוצר אחר, או לא מוצר בכלל. לא משנה את המלאי, נשמר לאימון המודל
+#תיקון זיהוי: מלבן בתמונה הוא מוצר אחר או לא מוצר, או מוצר שהמודל פספס בתמונה. לא משנה את המלאי, נשמר לאימון המודל
 @app.post("/api/v1/events/{event_id}/corrections", response_model=CorrectionResponse, status_code=201)
 async def add_correction(event_id: str, correction: CorrectionCreate, db: AsyncSession = Depends(get_db)):
     event = await _get_event(db, event_id)
+    analysis = await db.get(ImageAnalysis, correction.analysis_id) if correction.analysis_id else None
     try:
+        if correction.kind == "missing":
+            return await corrections.mark_missing(db, event, analysis, correction.correct_product)
+        if correction.bbox is not None:
+            return await corrections.correct_box(db, event, analysis, correction.bbox, correction.correct_product)
         return await corrections.correct(db, event, correction.detected_product, correction.correct_product)
     except corrections.InvalidCorrection as error:
         raise HTTPException(status_code=422, detail=str(error))
@@ -264,16 +269,18 @@ async def delete_correction(event_id: str, correction_id: int, db: AsyncSession 
 async def get_products():
     return [ProductResponse(name=p.name, name_he=p.name_he, category=p.category.value) for p in PRODUCTS]
 
-def _annotated_jpeg(path: Path, camera_id: int, detections: list[dict]) -> bytes:
+def _annotated_jpeg(path: Path, camera_id: int, detections: list[dict], boxes: bool = True) -> bytes:
     # The boxes are in the coordinates of the lens-corrected image the detector saw
     image = undistort(load_image(path), camera_id)
-    ok, encoded = cv2.imencode(".jpg", draw_detections(image, detections), [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if boxes:
+        image = draw_detections(image, detections)
+    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 90])
     return encoded.tobytes()
 
-#מחזיר את התמונה עם המלבנים והשמות של מה שזוהה בה
+#מחזיר את התמונה עם המלבנים והשמות של מה שזוהה בה. עם boxes=false בלי המלבנים: האפליקציה מציירת אותם בעצמה
 @app.get("/api/v1/analysis/{analysis_id}/image", response_class=Response,
          responses={200: {"content": {"image/jpeg": {}}}})
-async def get_analysis_image(analysis_id: int, db: AsyncSession = Depends(get_db)):
+async def get_analysis_image(analysis_id: int, boxes: bool = True, db: AsyncSession = Depends(get_db)):
     analysis = await db.get(ImageAnalysis, analysis_id)
     if analysis is None:
         raise HTTPException(status_code=404, detail=f"No image analysis with id {analysis_id}")
@@ -282,7 +289,8 @@ async def get_analysis_image(analysis_id: int, db: AsyncSession = Depends(get_db
         raise HTTPException(status_code=404, detail=f"Image file {analysis.filename} no longer exists")
     try:
         # Decoding and drawing are CPU work, so they run off the event loop
-        jpeg = await run_in_threadpool(_annotated_jpeg, path, analysis.camera_id, analysis.detections or [])
+        jpeg = await run_in_threadpool(_annotated_jpeg, path, analysis.camera_id,
+                                      analysis.detections or [], boxes)
     except ImageRejectedError:
         # A black or corrupted image (its analysis failed): there is nothing to draw on, return it as is
         jpeg = await run_in_threadpool(path.read_bytes)

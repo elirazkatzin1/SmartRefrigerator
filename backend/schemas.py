@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from vision.products import PRODUCTS_BY_NAME, Category
 
@@ -59,21 +59,42 @@ class InventoryChangeResponse(BaseModel):
 
 
 class CorrectionCreate(BaseModel):
-    """POST /api/v1/events/{event_id}/corrections: a detected product is really another one, or not a product
-    (correct_product null)."""
+    """POST /api/v1/events/{event_id}/corrections, one of:
+    - a box on a photo is another product, or not a product (correct_product null): analysis_id and bbox;
+    - a product the model missed on a photo: kind "missing", analysis_id, and correct_product (null: a product
+      that is not in the catalog);
+    - a detected product of the whole event is another one: detected_product."""
     model_config = ConfigDict(extra="forbid")
 
-    detected_product: str
+    kind: Optional[Literal["missing"]] = None
+    analysis_id: Optional[int] = None
+    bbox: Optional[list[int]] = Field(default=None, min_length=4, max_length=4)
+    detected_product: Optional[str] = None
     correct_product: Optional[str] = None
+
+    @model_validator(mode="after")
+    def one_kind_of_correction(self):
+        if self.kind == "missing":
+            if self.analysis_id is None or self.bbox is not None or self.detected_product is not None:
+                raise ValueError("A missing product needs analysis_id only, besides correct_product")
+        elif self.bbox is not None:
+            if self.analysis_id is None or self.detected_product is not None:
+                raise ValueError("A box correction needs analysis_id and bbox")
+        elif self.detected_product is None or self.analysis_id is not None:
+            raise ValueError("Give analysis_id and bbox, kind missing with analysis_id, or detected_product")
+        return self
 
 
 class CorrectionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    kind: Literal["wrong", "not_a_product"]
-    detected_product: str
+    kind: Literal["wrong", "not_a_product", "missing"]
+    detected_product: Optional[str] = None
     correct_product: Optional[str] = None
+    # Set for a correction of a box or a missing product on one photo; None for one of the whole event
+    analysis_id: Optional[int] = None
+    bbox: Optional[list[int]] = None
 
 
 class ProductResponse(BaseModel):
