@@ -22,6 +22,12 @@ NMS_IOU = float(os.getenv("DETECTION_NMS_IOU", "0.5"))
 # NMS across classes too: the model sometimes gives one product two classes in the same place
 # (mustard + pesto at 0.81 IoU, cooking_cream + hummus at 0.97), which per-class NMS keeps both of
 NMS_ACROSS_CLASSES = True
+# A box this much inside a more confident box of the same product, and less than NESTED_MAX_AREA of its size,
+# is a part of that product boxed again: the model sometimes boxes a whole bottle and also its top (ketchup at
+# 0.73 and its top at 0.54, 0.39 of its size), whose IoU is too low for NMS. A larger box inside is kept: an
+# egg cut off at the photo's edge, next to an egg whose box takes in both (0.56 of its size), is a real egg
+NESTED_INSIDE = 0.85
+NESTED_MAX_AREA = 0.5
 
 
 @dataclass
@@ -57,6 +63,7 @@ def detect(image: np.ndarray, confidence: float = DEFAULT_CONFIDENCE) -> list[De
     """Find the products in a BGR image (as loaded by OpenCV) with the trained YOLO model.
 
     Detections below `confidence` are dropped, and duplicate boxes are removed with NMS.
+    A box nested in a more confident box of the same product is removed too (drop_nested).
     The server loads the model on startup; outside the server it is loaded on the first call.
     """
     model = load_model()
@@ -74,4 +81,35 @@ def detect(image: np.ndarray, confidence: float = DEFAULT_CONFIDENCE) -> list[De
             confidence=confidence,
             bbox=(x1, y1, x2, y2),
         ))
-    return detections
+    return drop_nested(detections)
+
+
+def _area(bbox: tuple[int, int, int, int]) -> int:
+    return max(bbox[2] - bbox[0], 0) * max(bbox[3] - bbox[1], 0)
+
+
+def _inside(inner: tuple[int, int, int, int], outer: tuple[int, int, int, int]) -> float:
+    """The share of inner's area that is inside outer, 0-1."""
+    width = min(inner[2], outer[2]) - max(inner[0], outer[0])
+    height = min(inner[3], outer[3]) - max(inner[1], outer[1])
+    area = (inner[2] - inner[0]) * (inner[3] - inner[1])
+    if width <= 0 or height <= 0 or area <= 0:
+        return 0.0
+    return width * height / area
+
+
+def drop_nested(detections: list[Detection]) -> list[Detection]:
+    """Remove each box that is at least NESTED_INSIDE inside a more confident box of the same product, and
+    less than NESTED_MAX_AREA of its size: a part of the product boxed again.
+
+    Only the same product: a small product standing in front of a large one is inside its box for real (an
+    egg in front of a cheese). Only a less confident box: if the model boxes a group of eggs and, more
+    confidently, each egg, the eggs are kept."""
+    return [
+        detection for detection in detections
+        if not any(other is not detection and other.class_name == detection.class_name
+                   and other.confidence > detection.confidence
+                   and _inside(detection.bbox, other.bbox) >= NESTED_INSIDE
+                   and _area(detection.bbox) < NESTED_MAX_AREA * _area(other.bbox)
+                   for other in detections)
+    ]
