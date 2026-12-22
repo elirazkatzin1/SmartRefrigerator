@@ -65,6 +65,20 @@ class ApplyEditTest(unittest.TestCase):
         self.assertEqual(row.expiration_date, date(2026, 11, 25))
         self.assertEqual(row.expiration_source, "manual")
 
+    def test_an_estimated_expiration_follows_a_new_added_day(self):
+        row = item(expiration_date=date(2026, 11, 22), expiration_source="estimated")  # milk keeps 7 days
+
+        apply_edit(row, InventoryItemUpdate(added_on=date(2026, 11, 10)), TODAY)
+
+        self.assertEqual((row.expiration_date, row.expiration_source), (date(2026, 11, 17), "estimated"))
+
+    def test_an_entered_expiration_stays_when_the_added_day_changes(self):
+        row = item(expiration_date=date(2026, 11, 30), expiration_source="manual")
+
+        apply_edit(row, InventoryItemUpdate(added_on=date(2026, 11, 10)), TODAY)
+
+        self.assertEqual((row.expiration_date, row.expiration_source), (date(2026, 11, 30), "manual"))
+
     def test_expiration_date_in_the_past_is_allowed(self):
         row = item()
 

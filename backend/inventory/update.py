@@ -3,7 +3,7 @@
 The quantity in the inventory follows what the cameras saw: 3 yogurts detected -> quantity 3.
 A product can have several rows (one per purchase, each with its own expiration date), so:
 - More than before: the new items are a new row, since they are a new purchase with a later
-  expiration date (filled in by the OCR step).
+  expiration date, estimated from the product's shelf life (inventory/expiration.py).
 - Fewer than before: items are taken off the row that expires first, which is usually what gets
   used first. A row that reaches 0 is marked removed (removed_at), not deleted.
 
@@ -18,8 +18,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from inventory.diff import ChangeType, ProductChange
+from inventory.expiration import estimated_expiration
 from inventory.merge import SnapshotItem
-from models import Inventory, InventorySource
+from models import ExpirationSource, Inventory, InventorySource
 
 # A product the cameras don't see is removed only after this many door events in a row without it
 REMOVAL_TOLERANCE_EVENTS = 2
@@ -80,12 +81,15 @@ async def apply_quantities(db: AsyncSession, snapshot: dict[str, SnapshotItem], 
             held.add(change.product_name)
             continue
         if added > 0:
+            expiration = estimated_expiration(item.product_name, seen_at)
             rows.append(Inventory(
                 product_name=item.product_name,
                 category=item.category,
                 quantity=added,
                 source=InventorySource.AI.value,
                 added_at=seen_at,
+                expiration_date=expiration,
+                expiration_source=ExpirationSource.ESTIMATED.value if expiration else None,
             ))
             db.add(rows[-1])
         elif added < 0:

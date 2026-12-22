@@ -10,7 +10,7 @@ class InventorySource(str, Enum):
     MANUAL = "manual"
 
 class ExpirationSource(str, Enum):
-    # Read from the package, estimated from the category's shelf life, or entered by the user
+    # Read from the package, estimated from the product's shelf life (inventory/expiration.py), or entered by the user
     OCR = "ocr"
     ESTIMATED = "estimated"
     MANUAL = "manual"

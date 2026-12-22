@@ -6,6 +6,7 @@ rows they added: the next door event sets it back to what they see (inventory/up
 from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
 
+from inventory.expiration import estimated_expiration
 from models import ExpirationSource, Inventory
 from schemas import InventoryItemUpdate
 
@@ -30,6 +31,9 @@ def apply_edit(row: Inventory, update: InventoryItemUpdate, today: date) -> None
         if update.added_on > today:
             raise InvalidEdit("The date added can't be in the future")
         row.added_at = added_at_for(update.added_on)
+        # An estimated date follows the day it was put in; one the user entered stays
+        if row.expiration_source == ExpirationSource.ESTIMATED.value:
+            row.expiration_date = estimated_expiration(row.product_name, row.added_at) or row.expiration_date
     if update.expiration_date is not None:
         # Any date is allowed, including a past one: the user may be recording a product that already expired
         row.expiration_date = update.expiration_date

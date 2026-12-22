@@ -26,33 +26,36 @@ class Product:
     # Display name in the app
     name_he: str
     category: Category
+    # Typical days in a home fridge from when it is put in, for its estimated expiration date (SR-127).
+    # A guess: the cameras can't tell when it was bought or opened, so the app shows it with "≈"
+    shelf_life_days: int
 
 
 PRODUCTS: tuple[Product, ...] = (
     # Eggs are under Dairy, the same as in Israeli supermarkets
-    Product("milk", "חלב", Category.DAIRY),
-    Product("white_cheese", "גבינה לבנה", Category.DAIRY),
-    Product("cream_cheese", "גבינת שמנת", Category.DAIRY),
-    Product("butter", "חמאה", Category.DAIRY),
-    Product("yellow_cheese", "גבינה צהובה", Category.DAIRY),
-    Product("eggs", "ביצים", Category.DAIRY),
+    Product("milk", "חלב", Category.DAIRY, 7),
+    Product("white_cheese", "גבינה לבנה", Category.DAIRY, 10),
+    Product("cream_cheese", "גבינת שמנת", Category.DAIRY, 14),
+    Product("butter", "חמאה", Category.DAIRY, 60),
+    Product("yellow_cheese", "גבינה צהובה", Category.DAIRY, 21),
+    Product("eggs", "ביצים", Category.DAIRY, 28),
     # Rich's non-dairy whipping cream: parve, but sold and stored next to the dairy creams
-    Product("rich_cream", "ריץ'", Category.DAIRY),
-    Product("whipping_cream", "שמנת מתוקה", Category.DAIRY),
-    Product("yogurt", "יוגורט", Category.DAIRY),
-    Product("tomato", "עגבנייה", Category.VEGETABLES),
-    Product("cucumber", "מלפפון", Category.VEGETABLES),
-    Product("bell_pepper", "גמבה", Category.VEGETABLES),
-    Product("carrot", "גזר", Category.VEGETABLES),
-    Product("lemon", "לימון", Category.FRUIT),
-    Product("grape_juice", "מיץ ענבים", Category.DRINKS),
-    Product("garlic_sauce", "רוטב שום", Category.SPREADS_AND_SAUCES),
-    Product("ketchup", "קטשופ", Category.SPREADS_AND_SAUCES),
-    Product("mayonnaise", "מיונז", Category.SPREADS_AND_SAUCES),
-    Product("mustard", "חרדל", Category.SPREADS_AND_SAUCES),
-    Product("soy_sauce", "רוטב סויה", Category.SPREADS_AND_SAUCES),
-    Product("teriyaki", "רוטב טריאקי", Category.SPREADS_AND_SAUCES),
-    Product("sweet_chili", "רוטב צ'ילי מתוק", Category.SPREADS_AND_SAUCES),
+    Product("rich_cream", "ריץ'", Category.DAIRY, 14),
+    Product("whipping_cream", "שמנת מתוקה", Category.DAIRY, 7),
+    Product("yogurt", "יוגורט", Category.DAIRY, 14),
+    Product("tomato", "עגבנייה", Category.VEGETABLES, 7),
+    Product("cucumber", "מלפפון", Category.VEGETABLES, 7),
+    Product("bell_pepper", "גמבה", Category.VEGETABLES, 10),
+    Product("carrot", "גזר", Category.VEGETABLES, 21),
+    Product("lemon", "לימון", Category.FRUIT, 21),
+    Product("grape_juice", "מיץ ענבים", Category.DRINKS, 10),
+    Product("garlic_sauce", "רוטב שום", Category.SPREADS_AND_SAUCES, 30),
+    Product("ketchup", "קטשופ", Category.SPREADS_AND_SAUCES, 180),
+    Product("mayonnaise", "מיונז", Category.SPREADS_AND_SAUCES, 60),
+    Product("mustard", "חרדל", Category.SPREADS_AND_SAUCES, 180),
+    Product("soy_sauce", "רוטב סויה", Category.SPREADS_AND_SAUCES, 180),
+    Product("teriyaki", "רוטב טריאקי", Category.SPREADS_AND_SAUCES, 90),
+    Product("sweet_chili", "רוטב צ'ילי מתוק", Category.SPREADS_AND_SAUCES, 180),
 )
 
 PRODUCTS_BY_NAME: dict[str, Product] = {product.name: product for product in PRODUCTS}

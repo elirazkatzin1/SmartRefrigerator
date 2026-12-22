@@ -11,7 +11,7 @@ import asyncio
 import os
 import unittest
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import asyncpg
 from sqlalchemy import select
@@ -98,6 +98,12 @@ class InventoryFlowTest(unittest.IsolatedAsyncioTestCase):
         row = (await self.db.execute(select(Inventory))).scalar_one()
         self.assertEqual((row.source, row.category, row.confidence), ("ai", "Dairy", 0.9))
         self.assertEqual(row.last_seen_at, self.event_time)
+
+    async def test_a_new_product_gets_an_estimated_expiration_from_its_shelf_life(self):
+        await self.door_event({1: [detection("milk")]})  # on 12/11, milk keeps 7 days
+
+        row = (await self.db.execute(select(Inventory))).scalar_one()
+        self.assertEqual((row.expiration_date, row.expiration_source), (date(2026, 11, 19), "estimated"))
 
     async def test_empty_fridge_stays_empty(self):
         self.assertEqual(await self.door_event({1: [], 2: []}), {})

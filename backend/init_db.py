@@ -2,6 +2,7 @@ import asyncio
 from sqlalchemy import text
 from database import engine, Base
 import models
+from vision.products import PRODUCTS
 
 async def init_db():
     async with engine.begin() as conn:
@@ -56,6 +57,15 @@ async def init_db():
                 END IF;
             END $$;
         """))
+        # Products the cameras added before their expiration was estimated (SR-127) get the estimate now: the
+        # day they were put in (Israel time) plus the product's shelf life, as inventory/expiration.py does
+        for product in PRODUCTS:
+            await conn.execute(text("""
+                UPDATE inventory
+                SET expiration_date = ((added_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Jerusalem')::date + CAST(:days AS INTEGER),
+                    expiration_source = 'estimated'
+                WHERE product_name = :name AND source = 'ai' AND expiration_date IS NULL
+            """), {"name": product.name, "days": product.shelf_life_days})
     print("Database tables created successfully.")
 
 if __name__ == "__main__":
