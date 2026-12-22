@@ -30,11 +30,14 @@ from analysis import analyze_upload, fail_interrupted_analyses
 from database import get_db
 from inventory.edit import InvalidEdit, apply_edit
 from log import configure_logging, log
+import corrections
 import shopping
-from models import (ActivityLog, AnalysisStatus, DoorEvent, EventAnalysis, FavoriteItem, FridgeState, ImageAnalysis, Inventory,
-                    ShoppingItem)
+from models import (ActivityLog, AnalysisStatus, DetectionCorrection, DoorEvent, EventAnalysis, FavoriteItem,
+                    FridgeState, ImageAnalysis, Inventory, ShoppingItem)
 from schemas import (
     ActivityResponse,
+    CorrectionCreate,
+    CorrectionResponse,
     DoorStatusCreate,
     DoorStatusResponse,
     EventAnalysisResponse,
@@ -43,6 +46,7 @@ from schemas import (
     FridgeStateResponse,
     InventoryItemResponse,
     InventoryItemUpdate,
+    ProductResponse,
     ShoppingItemCreate,
     ShoppingItemResponse,
     ShoppingItemUpdate,
@@ -53,6 +57,7 @@ from vision.calibration import undistort
 from vision.draw import draw_detections
 from vision.errors import ImageRejectedError
 from vision.preprocess import load_image
+from vision.products import PRODUCTS
 
 configure_logging()
 logger = logging.getLogger("main")
@@ -207,6 +212,9 @@ async def get_latest_analysis(db: AsyncSession = Depends(get_db)):
     )).scalar_one_or_none()
     if event is None:
         raise HTTPException(status_code=404, detail="No door event has been analyzed yet")
+    return await _event_response(db, event)
+
+async def _event_response(db: AsyncSession, event: EventAnalysis) -> EventAnalysisResponse:
     images = (await db.execute(
         select(ImageAnalysis).where(ImageAnalysis.event_id == event.event_id).order_by(ImageAnalysis.camera_id)
     )).scalars().all()
@@ -219,18 +227,60 @@ async def get_latest_analysis(db: AsyncSession = Depends(get_db)):
         detections=event.snapshot,
         changes=event.changes,
         error=event.error,
+        corrections=await corrections.list_for_event(db, event.event_id),
     )
 
-def _annotated_jpeg(path: Path, camera_id: int, detections: list[dict]) -> bytes:
+async def _get_event(db: AsyncSession, event_id: str) -> EventAnalysis:
+    event = (await db.execute(select(EventAnalysis).where(EventAnalysis.event_id == event_id))).scalar_one_or_none()
+    if event is None:
+        raise HTTPException(status_code=404, detail=f"No analyzed door event {event_id}")
+    return event
+
+#אירוע סגירת דלת מסוים: התמונות, מה זוהה, מה השתנה והתיקונים של המשתמש (SR-128)
+@app.get("/api/v1/events/{event_id}", response_model=EventAnalysisResponse)
+async def get_event(event_id: str, db: AsyncSession = Depends(get_db)):
+    return await _event_response(db, await _get_event(db, event_id))
+
+#תיקון זיהוי: מלבן בתמונה הוא מוצר אחר או לא מוצר, או מוצר שהמודל פספס בתמונה. לא משנה את המלאי, נשמר לאימון המודל
+@app.post("/api/v1/events/{event_id}/corrections", response_model=CorrectionResponse, status_code=201)
+async def add_correction(event_id: str, correction: CorrectionCreate, db: AsyncSession = Depends(get_db)):
+    event = await _get_event(db, event_id)
+    analysis = await db.get(ImageAnalysis, correction.analysis_id) if correction.analysis_id else None
+    try:
+        if correction.kind == "missing":
+            return await corrections.mark_missing(db, event, analysis, correction.correct_product)
+        if correction.bbox is not None:
+            return await corrections.correct_box(db, event, analysis, correction.bbox, correction.correct_product)
+        return await corrections.correct(db, event, correction.detected_product, correction.correct_product)
+    except corrections.InvalidCorrection as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+#ביטול תיקון
+@app.delete("/api/v1/events/{event_id}/corrections/{correction_id}", status_code=204)
+async def delete_correction(event_id: str, correction_id: int, db: AsyncSession = Depends(get_db)):
+    row = await db.get(DetectionCorrection, correction_id)
+    if row is None or row.event_id != event_id:
+        raise HTTPException(status_code=404, detail="Correction not found")
+    await db.delete(row)
+    await db.commit()
+
+#רשימת המוצרים שהמודל מכיר, לבחירת המוצר הנכון בתיקון
+@app.get("/api/v1/products", response_model=list[ProductResponse])
+async def get_products():
+    return [ProductResponse(name=p.name, name_he=p.name_he, category=p.category.value) for p in PRODUCTS]
+
+def _annotated_jpeg(path: Path, camera_id: int, detections: list[dict], boxes: bool = True) -> bytes:
     # The boxes are in the coordinates of the lens-corrected image the detector saw
     image = undistort(load_image(path), camera_id)
-    ok, encoded = cv2.imencode(".jpg", draw_detections(image, detections), [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if boxes:
+        image = draw_detections(image, detections)
+    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 90])
     return encoded.tobytes()
 
-#מחזיר את התמונה עם המלבנים והשמות של מה שזוהה בה
+#מחזיר את התמונה עם המלבנים והשמות של מה שזוהה בה. עם boxes=false בלי המלבנים: האפליקציה מציירת אותם בעצמה
 @app.get("/api/v1/analysis/{analysis_id}/image", response_class=Response,
          responses={200: {"content": {"image/jpeg": {}}}})
-async def get_analysis_image(analysis_id: int, db: AsyncSession = Depends(get_db)):
+async def get_analysis_image(analysis_id: int, boxes: bool = True, db: AsyncSession = Depends(get_db)):
     analysis = await db.get(ImageAnalysis, analysis_id)
     if analysis is None:
         raise HTTPException(status_code=404, detail=f"No image analysis with id {analysis_id}")
@@ -239,7 +289,8 @@ async def get_analysis_image(analysis_id: int, db: AsyncSession = Depends(get_db
         raise HTTPException(status_code=404, detail=f"Image file {analysis.filename} no longer exists")
     try:
         # Decoding and drawing are CPU work, so they run off the event loop
-        jpeg = await run_in_threadpool(_annotated_jpeg, path, analysis.camera_id, analysis.detections or [])
+        jpeg = await run_in_threadpool(_annotated_jpeg, path, analysis.camera_id,
+                                      analysis.detections or [], boxes)
     except ImageRejectedError:
         # A black or corrupted image (its analysis failed): there is nothing to draw on, return it as is
         jpeg = await run_in_threadpool(path.read_bytes)
@@ -318,7 +369,8 @@ async def get_activity(limit: int = Query(50, ge=1, le=200), db: AsyncSession = 
     # The same shape as the WebSocket's activity messages, so the app can merge both
     # Stored in UTC without a timezone: say so, or the phone would read it as local time
     return [ActivityResponse(id=str(row.id), kind=row.kind, message=row.message,
-                             created_at=row.created_at.replace(tzinfo=timezone.utc)) for row in rows]
+                             created_at=row.created_at.replace(tzinfo=timezone.utc), event_id=row.event_id)
+            for row in rows]
 
 #רשימת הקניות: קודם מה שעוד צריך לקנות, אחר כך מה שכבר נקנה
 @app.get("/api/v1/shopping-list", response_model=list[ShoppingItemResponse])

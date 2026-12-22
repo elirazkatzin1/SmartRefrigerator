@@ -130,6 +130,11 @@ const ACTIVITY_TITLES = {
 // The Settings switch of each kind
 const ACTIVITY_PREFERENCES = { door_opened: 'doorActivity', door_closed: 'doorActivity', photos: 'photos', inventory: 'inventory' };
 
+// The screen of a door event (app/event/[eventId].js)
+export function eventUrl(eventId) {
+  return `/event/${encodeURIComponent(eventId)}`;
+}
+
 // Show an activity message (door opened or closed, photos received) right away
 export async function notifyActivity(activity) {
   if (!preferences[ACTIVITY_PREFERENCES[activity.kind]]) return;
@@ -137,7 +142,12 @@ export async function notifyActivity(activity) {
   try {
     await Notifications.scheduleNotificationAsync({
       identifier: `activity:${activity.id}`,
-      content: { title: ACTIVITY_TITLES[activity.kind] ?? 'Fridge', body: activity.message, data: { url: '/' } },
+      content: {
+        title: ACTIVITY_TITLES[activity.kind] ?? 'Fridge',
+        body: activity.message,
+        // Photos and inventory changes open their door event (SR-128); door opened/closed the Home screen
+        data: { url: activity.event_id ? eventUrl(activity.event_id) : '/' },
+      },
       trigger: null,
     });
   } catch {

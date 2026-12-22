@@ -16,8 +16,8 @@ const NOTIFICATIONS = [
   { key: 'door', title: 'Door left open', hint: 'While the app is running' },
   { key: 'camera', title: 'Camera problems', hint: 'While the app is running' },
   { key: 'doorActivity', title: 'Door opened and closed', hint: 'Every time, while the app is running' },
-  { key: 'photos', title: 'Photos received', hint: 'Which cameras sent photos after the door closed' },
-  { key: 'inventory', title: 'Fridge updated', hint: 'The products added and taken out' },
+  { key: 'photos', title: 'Photos received', hint: 'Which cameras sent photos, when nothing in the fridge changed' },
+  { key: 'inventory', title: 'Fridge updated', hint: 'The products added and taken out, and a camera that didn\'t send a photo' },
 ];
 
 // A UTC time from the server as "just now", "5 min ago", "today 14:05" or "12/11 14:05"

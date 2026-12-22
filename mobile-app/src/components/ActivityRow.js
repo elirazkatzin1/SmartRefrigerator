@@ -1,6 +1,8 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { eventUrl } from '../notifications';
 import { colors, spacing } from '../theme';
 
 const KINDS = {
@@ -18,11 +20,19 @@ function when(isoTime) {
   return `${String(time.getDate()).padStart(2, '0')}/${String(time.getMonth() + 1).padStart(2, '0')} ${clock}`;
 }
 
-// One past event on the Home screen: door opened or closed, photos received, what changed in the fridge
+// One past event on the Home screen: door opened or closed, photos received, what changed in the fridge.
+// Photos and inventory changes open their door event's screen (SR-128)
 export default function ActivityRow({ activity }) {
+  const router = useRouter();
   const kind = KINDS[activity.kind] ?? { icon: 'ellipse-outline', title: 'Fridge' };
+  const eventId = activity.event_id;
   return (
-    <View style={styles.row}>
+    <Pressable
+      style={({ pressed }) => [styles.row, pressed && eventId && styles.pressed]}
+      onPress={eventId ? () => router.push(eventUrl(eventId)) : undefined}
+      disabled={!eventId}
+      accessibilityRole={eventId ? 'button' : undefined}
+    >
       <Ionicons name={kind.icon} size={20} color={colors.primary} />
       <View style={styles.body}>
         <View style={styles.header}>
@@ -33,7 +43,8 @@ export default function ActivityRow({ activity }) {
           <Text style={styles.message}>{activity.message}</Text>
         )}
       </View>
-    </View>
+      {eventId && <Ionicons name="chevron-forward" size={18} color={colors.textMuted} style={styles.chevron} />}
+    </Pressable>
   );
 }
 
@@ -51,4 +62,6 @@ const styles = StyleSheet.create({
   title: { fontSize: 15, fontWeight: '600', color: colors.text },
   time: { fontSize: 12, color: colors.textMuted },
   message: { fontSize: 14, color: colors.text },
+  pressed: { opacity: 0.6 },
+  chevron: { alignSelf: 'center' },
 });

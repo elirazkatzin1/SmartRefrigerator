@@ -2,6 +2,7 @@
 
     upload_image -> analyze_upload (background) -> ImageAnalysis row -> EventCollector
                  -> sync_event (when all cameras are in, or after the timeout) -> Inventory
+                 -> remerge_event (a photo of the latest event that arrived after it was merged)
 """
 import asyncio
 import logging
@@ -10,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 import shopping
 from alerts import alert_hub
@@ -33,11 +34,14 @@ logger = logging.getLogger(__name__)
 _analysis_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="analysis")
 
 
-def _recorded_change(change: ProductChange, removed: set[str]) -> dict:
+def _recorded_change(change: ProductChange, removed: set[str], held: set[str] = frozenset()) -> dict:
     # A product the cameras didn't see is only removed after the tolerance, so the record tells
-    # "removed" (taken out of the inventory now) apart from "missing" (kept for now)
+    # "removed" (taken out of the inventory now) apart from "missing" (kept for now). A lower count held
+    # because a camera that saw the product is missing is "missing" too: nothing was taken out
     kind = change.change.value
     if change.change == ChangeType.REMOVED and change.product_name not in removed:
+        kind = "missing"
+    elif change.product_name in held:
         kind = "missing"
     return {"product_name": change.product_name, "change": kind,
             "old_quantity": change.old_quantity, "new_quantity": change.new_quantity}
@@ -54,8 +58,9 @@ async def sync_event(event: ReadyEvent) -> None:
     existing inventory doesn't change, and the event is recorded with the error instead.
     """
     changes = []
+    camera_ids = set(event.camera_ids)
     try:
-        removed, changes = await _update_inventory(event)
+        removed, changes, camera_ids = await _update_inventory(event)
     except Exception as error:
         logger.exception("inventory update failed, inventory left unchanged",
                          extra={"fields": {"event_id": event.event_id, "error": _describe(error)}})
@@ -79,25 +84,31 @@ async def sync_event(event: ReadyEvent) -> None:
 
     # Even when the inventory update failed, the event tells which cameras sent a photo
     try:
-        await alert_hub.event_merged(event.camera_ids, changes)
+        await alert_hub.event_merged(camera_ids, changes, event.event_id)
     except Exception:
         logger.exception("could not update the alerts", extra={"fields": {"event_id": event.event_id}})
 
 
-async def _update_inventory(event: ReadyEvent) -> tuple[set[str], list[dict]]:
-    """Returns the names of the products removed from the inventory in this event, and the changes recorded."""
+async def _update_inventory(event: ReadyEvent) -> tuple[set[str], list[dict], set[int]]:
+    """Returns the names of the products removed from the inventory in this event, the changes recorded,
+    and the cameras of the event."""
     async with AsyncSessionLocal() as db:
         detections_by_camera = await analyzed_detections(db, event.event_id)
         snapshot = merge_detections(detections_by_camera)
         changes = diff_inventory(snapshot, await current_quantities(db))
         event_time = datetime.utcnow()
-        await apply_quantities(db, snapshot, changes, event_time)
-        # Only the cameras whose image was analyzed can tell that a product is gone
-        removed = await apply_removals(db, changes, event_time, cameras_analyzed=set(detections_by_camera))
-        recorded = [_recorded_change(change, removed) for change in changes if change.change != ChangeType.UNCHANGED]
+        # Only the cameras whose image was analyzed can tell that a product is gone or that there are fewer
+        cameras = set(detections_by_camera)
+        # Also the photos analyzed before a server restart, which the collector no longer knew about: they were
+        # merged, and a late merge must know that their misses were counted (remerge_event)
+        camera_ids = set(event.camera_ids) | cameras
+        held = await apply_quantities(db, snapshot, changes, event_time, cameras_analyzed=cameras)
+        removed = await apply_removals(db, changes, event_time, cameras_analyzed=cameras)
+        recorded = [_recorded_change(change, removed, held) for change in changes
+                    if change.change != ChangeType.UNCHANGED]
         db.add(EventAnalysis(
             event_id=event.event_id,
-            camera_ids=sorted(event.camera_ids),
+            camera_ids=sorted(camera_ids),
             timed_out=event.timed_out,
             snapshot=[{**asdict(item), "camera_ids": sorted(item.camera_ids)} for item in snapshot.values()],
             changes=recorded,
@@ -112,12 +123,85 @@ async def _update_inventory(event: ReadyEvent) -> tuple[set[str], list[dict]]:
         if change["change"] == "quantity_changed":
             entry += f":{change['old_quantity']}->{change['new_quantity']}"
         by_kind.setdefault(change["change"], []).append(entry)
-    log(logger, "inventory updated", event_id=event.event_id, cameras=sorted(event.camera_ids),
+    log(logger, "inventory updated", event_id=event.event_id, cameras=sorted(camera_ids),
         timed_out=event.timed_out, products=len(snapshot), **by_kind)
-    return removed, recorded
+    return removed, recorded, camera_ids
 
 
-collector = EventCollector(sync_event)
+def combine_changes(first: list[dict], later: list[dict]) -> list[dict]:
+    """The changes of one event merged twice (EventAnalysis.changes), as one list: from each product's
+    quantity before the first merge to its quantity after the later one."""
+    later_products = {change["product_name"] for change in later}
+    # A lower count held for the late camera ("missing") that the late photo didn't confirm: nothing changed
+    by_product = {change["product_name"]: dict(change) for change in first
+                  if change["change"] != "missing" or change["product_name"] in later_products}
+    for change in later:
+        earlier = by_product.get(change["product_name"])
+        if earlier is None:
+            by_product[change["product_name"]] = dict(change)
+            continue
+        earlier["new_quantity"] = change["new_quantity"]
+        if change["change"] in ("removed", "missing"):
+            earlier["change"] = change["change"]
+        elif earlier["old_quantity"] == 0:
+            earlier["change"] = "added"
+        else:
+            earlier["change"] = "quantity_changed"
+    return [change for change in by_product.values()
+            if change["change"] in ("removed", "missing") or change["new_quantity"] != change["old_quantity"]]
+
+
+async def remerge_event(event_id: str, camera_id: int) -> None:
+    """Merge a door event again, now that camera_id's photo of it arrived late (EventCollector.on_late).
+
+    The snapshot of all the photos is compared with the inventory as the first merge left it, so only
+    what the late photo adds is applied: products only it saw, and lower counts the first merge held
+    for it. A product that already counted a miss in the first merge doesn't count another one.
+    The app is told again, with what changed now.
+    """
+    try:
+        async with AsyncSessionLocal() as db:
+            record = (await db.execute(select(EventAnalysis).where(EventAnalysis.event_id == event_id))).scalar_one()
+            detections_by_camera = await analyzed_detections(db, event_id)
+            if camera_id not in detections_by_camera:
+                # The late photo failed (black, corrupted): it adds nothing
+                log(logger, "late image failed, event not merged again", event_id=event_id, camera_id=camera_id)
+                return
+            snapshot = merge_detections(detections_by_camera)
+            changes = diff_inventory(snapshot, await current_quantities(db))
+            cameras = set(detections_by_camera)
+            # The cameras whose misses were counted the first time (none if that merge failed)
+            first = None if record.error else set(record.camera_ids) & cameras
+            held = await apply_quantities(db, snapshot, changes, record.created_at, cameras_analyzed=cameras)
+            removed = await apply_removals(db, changes, record.created_at, cameras_analyzed=cameras,
+                                           already_counted=first)
+            recorded = [_recorded_change(change, removed, held) for change in changes
+                        if change.change != ChangeType.UNCHANGED]
+            record.camera_ids = sorted(set(record.camera_ids) | {camera_id})
+            record.snapshot = [{**asdict(item), "camera_ids": sorted(item.camera_ids)} for item in snapshot.values()]
+            record.changes = recorded if record.error else combine_changes(record.changes, recorded)
+            record.error = None
+            await db.commit()
+            all_cameras = set(record.camera_ids)
+    except Exception:
+        logger.exception("could not merge the late image", extra={"fields": {"event_id": event_id, "camera_id": camera_id}})
+        return
+    log(logger, "event merged again with a late image", event_id=event_id, camera_id=camera_id,
+        changes=",".join(f"{c['product_name']}:{c['change']}" for c in recorded) or "-")
+
+    if removed:
+        try:
+            async with AsyncSessionLocal() as db:
+                await shopping.add_ran_out_products(db, removed)
+        except Exception:
+            logger.exception("could not update the shopping list", extra={"fields": {"event_id": event_id}})
+    try:
+        await alert_hub.event_merged(all_cameras, recorded, event_id)
+    except Exception:
+        logger.exception("could not update the alerts", extra={"fields": {"event_id": event_id}})
+
+
+collector = EventCollector(sync_event, on_late=remerge_event)
 
 
 def _timed_analyze(path: str, camera_id: int) -> tuple[list, int]:

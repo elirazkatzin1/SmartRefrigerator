@@ -139,6 +139,54 @@ export function getSuggestions() {
   return request('/shopping-list/suggestions');
 }
 
+// Door events and detection corrections (SR-128)
+
+// GET /events/{eventId}: the event's photos, what was detected, what changed and the corrections:
+// { event_id, analyzed_at, images: [{ id, camera_id, status, detections: [{ class_name, category, confidence,
+//   bbox }] }], detections: [{ product_name, quantity, confidence, camera_ids }], changes: [...], error,
+//   corrections: [{ id, kind, detected_product, correct_product, analysis_id, bbox }] }
+export function getEvent(eventId) {
+  return request(`/events/${encodeURIComponent(eventId)}`);
+}
+
+// A camera photo of an event (a JPEG, for <Image>). With boxes: false the detected boxes are not drawn on
+// it, for the event screen that draws them itself
+export function analysisImageUrl(analysisId, { boxes = true } = {}) {
+  return `${API_BASE_URL}/analysis/${analysisId}/image${boxes ? '' : '?boxes=false'}`;
+}
+
+function addCorrection(eventId, body) {
+  return request(`/events/${encodeURIComponent(eventId)}/corrections`, { method: 'POST', body });
+}
+
+// POST /events/{eventId}/corrections: the detected box bbox on photo analysisId is really correctProduct
+// (null: not a product). Replaces an earlier correction of the same box. Returns the correction
+export function correctBox(eventId, analysisId, bbox, correctProduct) {
+  return addCorrection(eventId, { analysis_id: analysisId, bbox, correct_product: correctProduct });
+}
+
+// POST /events/{eventId}/corrections: the model missed product on photo analysisId (null: a product that is
+// not in the catalog). Returns the correction, or the earlier one of the same product on the photo
+export function markMissing(eventId, analysisId, product) {
+  return addCorrection(eventId, { kind: 'missing', analysis_id: analysisId, correct_product: product });
+}
+
+// POST /events/{eventId}/corrections: detectedProduct is really correctProduct on all the event's photos.
+// For a product the photos have no box of
+export function correctProduct(eventId, detectedProduct, correctProduct) {
+  return addCorrection(eventId, { detected_product: detectedProduct, correct_product: correctProduct });
+}
+
+// DELETE /events/{eventId}/corrections/{id}: undo a correction
+export function deleteCorrection(eventId, correctionId) {
+  return request(`/events/${encodeURIComponent(eventId)}/corrections/${correctionId}`, { method: 'DELETE' });
+}
+
+// GET /products: the products the detector knows: [{ name, name_he, category }]
+export function getProducts() {
+  return request('/products');
+}
+
 // GET /inventory/expired: items whose expiration date has passed
 export function getExpiredInventory() {
   return request('/inventory/expired');

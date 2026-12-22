@@ -10,7 +10,7 @@ class InventorySource(str, Enum):
     MANUAL = "manual"
 
 class ExpirationSource(str, Enum):
-    # Read from the package, estimated from the category's shelf life, or entered by the user
+    # Read from the package, estimated from the product's shelf life (inventory/expiration.py), or entered by the user
     OCR = "ocr"
     ESTIMATED = "estimated"
     MANUAL = "manual"
@@ -99,6 +99,41 @@ class ActivityLog(Base):
     kind = Column(String, nullable=False)
     message = Column(String, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    # The door event it is about (photos, inventory); None for door opened/closed (SR-128)
+    event_id = Column(String, nullable=True)
+
+class CorrectionKind(str, Enum):
+    # The detected product is really another one (correct_product)
+    WRONG = "wrong"
+    # What was detected is not a product at all: a false detection
+    NOT_A_PRODUCT = "not_a_product"
+    # A product the model did not detect on a photo; its box is drawn later in Roboflow
+    MISSING = "missing"
+
+class DetectionCorrection(Base):
+    """The user's fix of what the cameras detected in a door event, from the app (SR-128). Kept to train the
+    next model version; it does not change the inventory.
+
+    A correction is either of one box on one photo (analysis_id and bbox set; correcting the box again replaces
+    it), of a product on the whole event (analysis_id empty; made before boxes could be tapped), or a product
+    missing on a photo (kind missing, analysis_id set, no box)."""
+    __tablename__ = "detection_corrections"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_id = Column(String, nullable=False, index=True)
+    # A CorrectionKind value
+    kind = Column(String, nullable=False)
+    # The catalog name the model gave it, e.g. "yogurt"; None for missing
+    detected_product = Column(String, nullable=True)
+    # The catalog name of what it really is; None for not_a_product, and for a missing product that is not in
+    # the catalog
+    correct_product = Column(String, nullable=True)
+    # The ImageAnalysis (photo) the correction is on
+    analysis_id = Column(Integer, nullable=True, index=True)
+    # A copy of the corrected detection's box, [x1, y1, x2, y2] pixels: re-analyzing the photo
+    # (scripts/reanalyze_events.py) replaces its detections, and the correction must keep its box
+    bbox = Column(JSONB, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 class FridgeState(Base):
     __tablename__ = "fridge_state"

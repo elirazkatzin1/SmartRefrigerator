@@ -9,7 +9,8 @@ import { ensureNotificationPermission, setNotificationPreferences, syncExpiryRem
 import { SettingsProvider, useSettings } from '../src/settings';
 import { colors } from '../src/theme';
 
-// Tapping a notification opens the screen in its data.url ("/fridge" for expiry, "/" for door/camera),
+// Tapping a notification opens the screen in its data.url ("/fridge" for expiry, "/" for door/camera,
+// "/event/<id>" for photos and inventory changes),
 // also when the tap is what launched the app (SR-93)
 function useOpenNotificationTaps() {
   const router = useRouter();
@@ -61,6 +62,7 @@ function AppShell() {
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         {/* Without headerBackTitle the back button would show the tab group's name, "(tabs)" */}
         <Stack.Screen name="profile" options={{ title: 'Profile', headerBackTitle: 'Settings' }} />
+        <Stack.Screen name="event/[eventId]" options={{ title: 'Door event', headerBackTitle: 'Back' }} />
       </Stack>
       <StatusBar style="dark" />
     </>
